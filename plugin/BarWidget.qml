@@ -14,12 +14,14 @@ BarWidget {
   property string previewStatus: ""
   property string previewTarget: ""
   property string previewMode: "usb"
+  property string previewDirection: "speaker"
 
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (homeDir ? homeDir + "/.local/state" : "")) + "/auspix"
   readonly property string stateFilePath: stateDir ? stateDir + "/state.json" : ""
 
   property var scanData: Model.parseScan("")
+  property string selectedDirection: "speaker"
   property bool actionBusy: actionProc.running
   property bool scanBusy: scanProc.running
   property string localError: ""
@@ -31,6 +33,7 @@ BarWidget {
       return {
         status: previewStatus,
         mode: previewMode || "usb",
+        direction: Model.normalizeDirection(previewDirection),
         target: Model.sanitizeText(previewTarget || "Pixel 8", 80),
         deviceName: Model.sanitizeText(previewTarget || "Pixel 8", 80),
         error: previewStatus === "error" ? Model.sanitizeText(previewTarget || "Connection failed", 160) : "",
@@ -44,7 +47,7 @@ BarWidget {
 
   readonly property bool isConnected: auspixState.status === "connected"
   readonly property bool isConnecting: auspixState.status === "connecting"
-  readonly property bool hasError: auspixState.status === "error"
+  readonly property bool hasError: auspixState.status === "error" || localError !== ""
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
 
@@ -66,6 +69,9 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: {
         root.scanData = Model.parseScan(text)
+        if (!root.isConnected && !root.isConnecting) {
+          root.selectedDirection = root.scanData.lastDirection
+        }
         root.syncPanel()
       }
     }
@@ -130,7 +136,7 @@ BarWidget {
   }
 
   function connectUsb(serial) {
-    var args = ["connect", "--usb"]
+    var args = ["connect", "--usb", "--direction", root.selectedDirection]
     if (serial && String(serial).trim() !== "") args.push(String(serial).trim())
     runAuspix("connect", args)
   }
@@ -142,8 +148,25 @@ BarWidget {
       syncPanel()
       return false
     }
-    runAuspix("connect", ["connect", "--wifi", v.target])
+    runAuspix("connect", ["connect", "--wifi", v.target, "--direction", root.selectedDirection])
     return true
+  }
+
+  function setDirection(dir) {
+    var nextDir = Model.normalizeDirection(dir)
+    if (root.selectedDirection === nextDir && !root.isConnected) return
+    root.selectedDirection = nextDir
+    if (root.isConnected || root.isConnecting) {
+      if (root.auspixState.mode === "wifi" && root.auspixState.target !== "") {
+        connectWifi(root.auspixState.target)
+        return
+      }
+      if (root.auspixState.mode === "usb") {
+        connectUsb(root.auspixState.target)
+        return
+      }
+    }
+    syncPanel()
   }
 
   function connectLast() {
@@ -189,10 +212,24 @@ BarWidget {
     panelLoader.item.settings = root.settings
     panelLoader.item.auspixState = root.auspixState
     panelLoader.item.scanData = root.scanData
+    panelLoader.item.selectedDirection = root.selectedDirection
     panelLoader.item.actionBusy = root.actionBusy
     panelLoader.item.scanBusy = root.scanBusy
     panelLoader.item.localError = root.localError
     panelLoader.item.localNotice = root.localNotice
+  }
+
+  function routeLabel(dir) {
+    if (dir === "mic") return strings.t("route.mic")
+    if (dir === "both") return strings.t("route.both")
+    return strings.t("route.speaker")
+  }
+
+  function barIconGlyph() {
+    if (root.isConnected) {
+      return root.auspixState.direction === "mic" ? "\u{F036C}" : "\u{F101E}"
+    }
+    return "\u{F0952}"
   }
 
   function buildTooltip() {
@@ -200,7 +237,7 @@ BarWidget {
     var label = Model.sanitizeText(st.deviceName || st.target || "", 60)
     var modeLabel = st.mode === "wifi" ? strings.t("mode.wifi") : strings.t("mode.usb")
     if (st.status === "connected") {
-      return strings.t("tooltip.connected").arg(label || modeLabel).arg(modeLabel)
+      return strings.t("tooltip.connected").arg(routeLabel(st.direction)).arg(label || modeLabel).arg(modeLabel)
     }
     if (st.status === "connecting") {
       return strings.t("tooltip.connecting").arg(label || modeLabel)
@@ -216,7 +253,12 @@ BarWidget {
 
   onBarChanged: syncPanel()
   onSettingsChanged: syncPanel()
-  onAuspixStateChanged: syncPanel()
+  onAuspixStateChanged: {
+    if (root.isConnected || root.isConnecting) {
+      root.selectedDirection = root.auspixState.direction
+    }
+    syncPanel()
+  }
 
   Loader {
     id: panelLoader
@@ -233,8 +275,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // md-cast_audio when streaming, md-cellphone_sound when idle
-    text: root.isConnected ? "\u{F101E}" : "\u{F0952}"
+    text: root.barIconGlyph()
     active: root.isConnected || root.hasError
     dimmed: !root.isConnected && !root.isConnecting && !root.hasError
     tooltipText: root.buildTooltip()

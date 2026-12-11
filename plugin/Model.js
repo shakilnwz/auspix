@@ -6,6 +6,14 @@ var MAX_TEXT_LEN = 80;
 var MAX_ERROR_LEN = 160;
 var DEFAULT_PORT = 48210;
 
+function normalizeDirection(value) {
+  var dir = String(value === undefined || value === null ? "" : value).toLowerCase().trim();
+  if (dir === "mic" || dir === "both" || dir === "speaker") {
+    return dir;
+  }
+  return "speaker";
+}
+
 function sanitizeText(value, maxLen) {
   var limit = maxLen && maxLen > 0 ? maxLen : MAX_TEXT_LEN;
   var str = String(value === undefined || value === null ? "" : value);
@@ -24,6 +32,7 @@ function defaultState() {
   return {
     status: "disconnected",
     mode: "",
+    direction: "speaker",
     target: "",
     deviceName: "",
     error: "",
@@ -63,6 +72,7 @@ function parseState(raw) {
   return {
     status: status,
     mode: mode,
+    direction: normalizeDirection(parsed.direction),
     target: sanitizeText(parsed.target, MAX_TEXT_LEN),
     deviceName: sanitizeText(parsed.deviceName, MAX_TEXT_LEN),
     error: sanitizeText(parsed.error, MAX_ERROR_LEN),
@@ -77,6 +87,7 @@ function parseScan(raw) {
     usb: [],
     wifi: [],
     lastMode: "",
+    lastDirection: "speaker",
     lastWifiHost: "",
     lastPort: DEFAULT_PORT,
     lastUsbSerial: "",
@@ -135,6 +146,7 @@ function parseScan(raw) {
     usb: usb,
     wifi: wifi,
     lastMode: sanitizeText(cfg.lastMode, 16),
+    lastDirection: normalizeDirection(cfg.lastDirection),
     lastWifiHost: sanitizeText(cfg.lastWifiHost, MAX_TEXT_LEN),
     lastPort: lastPort,
     lastUsbSerial: sanitizeText(cfg.lastUsbSerial, MAX_TEXT_LEN),
@@ -156,7 +168,6 @@ function validateWifiHost(raw) {
   var port = DEFAULT_PORT;
   var colonIdx = text.indexOf(":");
   if (colonIdx !== -1) {
-    // Reject multiple colons (unbracketed IPv6 or malformed input).
     if (text.indexOf(":", colonIdx + 1) !== -1) {
       return { valid: false, host: "", port: DEFAULT_PORT, target: "" };
     }

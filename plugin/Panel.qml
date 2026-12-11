@@ -13,6 +13,7 @@ Panel {
   property var hostWidget: null
   property var auspixState: Model.defaultState()
   property var scanData: Model.parseScan("")
+  property string selectedDirection: "speaker"
   property bool actionBusy: false
   property bool scanBusy: false
   property string localError: ""
@@ -76,9 +77,9 @@ Panel {
 
   function formatSpecText() {
     var khz = Commons.I18n.formatNumber(Math.round((auspixState.sampleRate || 48000) / 1000))
-    return auspixState.channels === 1
-      ? strings.t("format.mono").arg(khz)
-      : strings.t("format.stereo").arg(khz)
+    if (auspixState.direction === "mic") return strings.t("format.mic").arg(khz)
+    if (auspixState.direction === "both") return strings.t("format.both").arg(khz)
+    return strings.t("format.speaker").arg(khz)
   }
 
   function quickToggle() {
@@ -231,7 +232,9 @@ Panel {
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: root.auspixState.mode === "wifi" ? "\u{F0815}" : "\u{F0553}"
+                    text: root.auspixState.direction === "mic"
+                      ? "\u{F036C}"
+                      : (root.auspixState.mode === "wifi" ? "\u{F0815}" : "\u{F0553}")
                     color: root.isConnected ? root.accent : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.icon
@@ -301,6 +304,38 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
+            }
+          }
+
+          PanelSeparator {
+            width: parent.width
+            foreground: root.foreground
+          }
+
+          // Audio route selector (Speaker / Mic / Both)
+          PanelSectionHeader {
+            width: parent.width
+            text: strings.t("section.route")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          ButtonGroup {
+            width: parent.width
+            focusable: false
+            foreground: root.foreground
+            background: root.background
+            accent: root.accent
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            value: root.selectedDirection
+            options: [
+              { value: "speaker", label: strings.t("route.speaker"), icon: "\u{F04C3}" },
+              { value: "mic", label: strings.t("route.mic"), icon: "\u{F036C}" },
+              { value: "both", label: strings.t("route.both"), icon: "\u{F02CE}" }
+            ]
+            onChanged: function(val) {
+              if (!root.actionBusy && root.hostWidget) root.hostWidget.setDirection(val)
             }
           }
 

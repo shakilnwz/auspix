@@ -21,13 +21,16 @@ import android.widget.TextView
 class MainActivity : Activity() {
 
     private companion object {
-        const val REQ_NOTIFICATIONS = 1001
+        const val REQ_RUNTIME_PERMISSIONS = 1001
+        const val REQ_MIC_ONLY = 1002
     }
 
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var addressText: TextView
     private lateinit var formatText: TextView
+    private lateinit var micPermText: TextView
+    private lateinit var grantMicButton: Button
     private lateinit var toggleButton: Button
 
     private var accentColor: Int = Color.parseColor("#FFD60A")
@@ -139,7 +142,7 @@ class MainActivity : Activity() {
         ).apply { topMargin = dp(4) })
 
         formatText = TextView(this).apply {
-            text = "48 kHz · Stereo · 16-bit PCM"
+            text = "48 kHz · Speaker / Mic · 16-bit PCM"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
@@ -147,6 +150,46 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(14) })
+
+        val micRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        micPermText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        micRow.addView(micPermText, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        grantMicButton = Button(this).apply {
+            text = "Allow Mic"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1), cardBorderColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(textColor)
+            setOnClickListener {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY)
+            }
+        }
+        micRow.addView(grantMicButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        card.addView(micRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) })
 
         root.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -166,7 +209,7 @@ class MainActivity : Activity() {
         ).apply { bottomMargin = dp(20) })
 
         val hint = TextView(this).apply {
-            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Tap Start Speaker, then enter the address above in Auspix on Omarchy."
+            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Tap Start Auspix, then pick Speaker, Mic, or Both from the Omarchy bar."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(dimColor)
         }
@@ -179,6 +222,7 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         refreshAddress()
+        refreshMicStatus()
         handleAutoStart(intent)
     }
 
@@ -191,6 +235,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         refreshAddress()
+        refreshMicStatus()
         SpeakerService.addListener(stateListener)
     }
 
@@ -199,9 +244,38 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    private fun hasMicPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun missingStartPermissions(): Array<String> {
+        val list = mutableListOf<String>()
+        if (!hasMicPermission()) {
+            list.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return list.toTypedArray()
+    }
+
     private fun refreshAddress() {
         val ip = NetUtils.localWifiIPv4()
         addressText.text = if (ip == "No Wi-Fi") ip else "$ip:${SpeakerService.DEFAULT_PORT}"
+    }
+
+    private fun refreshMicStatus() {
+        if (hasMicPermission()) {
+            micPermText.text = "Microphone: Ready"
+            micPermText.setTextColor(dimColor)
+            grantMicButton.visibility = View.GONE
+        } else {
+            micPermText.text = "Microphone: Permission needed for Mic mode"
+            micPermText.setTextColor(Color.parseColor("#E5A93B"))
+            grantMicButton.visibility = View.VISIBLE
+        }
     }
 
     private fun handleAutoStart(intent: Intent?) {
@@ -214,10 +288,9 @@ class MainActivity : Activity() {
 
     private fun onToggleClicked() {
         if (SpeakerService.currentState is SpeakerState.Stopped) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+            val missing = missingStartPermissions()
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing, REQ_RUNTIME_PERMISSIONS)
                 return
             }
             startSpeakerService()
@@ -235,8 +308,12 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_NOTIFICATIONS) {
-            // Start even if notification permission was denied; playback still works.
+        refreshMicStatus()
+        if (requestCode == REQ_RUNTIME_PERMISSIONS) {
+            // Start even if optional permissions were denied; speaker still works.
+            startSpeakerService()
+        } else if (requestCode == REQ_MIC_ONLY && SpeakerService.currentState !is SpeakerState.Stopped && hasMicPermission()) {
+            // Refresh running service foreground type to include microphone.
             startSpeakerService()
         }
     }
@@ -250,6 +327,7 @@ class MainActivity : Activity() {
 
     private fun renderState(state: SpeakerState) {
         refreshAddress()
+        refreshMicStatus()
         val dotColor: Int
         val btnBg: Int
         val btnFg: Int
@@ -257,9 +335,9 @@ class MainActivity : Activity() {
         when (state) {
             is SpeakerState.Stopped -> {
                 statusText.text = "Stopped"
-                formatText.text = "48 kHz · Stereo · 16-bit PCM"
+                formatText.text = "48 kHz · Speaker / Mic · 16-bit PCM"
                 dotColor = dimColor
-                toggleButton.text = "Start Speaker"
+                toggleButton.text = "Start Auspix"
                 btnBg = accentColor
                 btnFg = if (darkMode) Color.parseColor("#121418") else Color.WHITE
             }
@@ -267,24 +345,33 @@ class MainActivity : Activity() {
                 statusText.text = "Waiting for PC…"
                 formatText.text = "Listening on port ${SpeakerService.DEFAULT_PORT}"
                 dotColor = Color.parseColor("#E5A93B")
-                toggleButton.text = "Stop Speaker"
+                toggleButton.text = "Stop Auspix"
                 btnBg = cardBgColor
                 btnFg = textColor
             }
             is SpeakerState.Connected -> {
-                statusText.text = "Playing from ${state.clientLabel}"
-                val chLabel = if (state.channels == 1) "Mono" else "Stereo"
-                formatText.text = "${state.sampleRate / 1000} kHz · $chLabel · 16-bit PCM"
+                val modeDesc = when {
+                    state.speakerEnabled && state.micEnabled -> "Speaker + Mic"
+                    state.micEnabled -> "Mic"
+                    else -> "Speaker"
+                }
+                statusText.text = "$modeDesc · ${state.clientLabel}"
+                val specDesc = when {
+                    state.speakerEnabled && state.micEnabled -> "Stereo out + Mono in"
+                    state.micEnabled -> "Mono mic in"
+                    else -> "Stereo speaker out"
+                }
+                formatText.text = "${state.sampleRate / 1000} kHz · $specDesc · 16-bit PCM"
                 dotColor = Color.parseColor("#34C759")
-                toggleButton.text = "Stop Speaker"
+                toggleButton.text = "Stop Auspix"
                 btnBg = Color.parseColor("#D94A4A")
                 btnFg = Color.WHITE
             }
             is SpeakerState.Error -> {
                 statusText.text = "Error: ${state.message}"
-                formatText.text = "48 kHz · Stereo · 16-bit PCM"
+                formatText.text = "48 kHz · Speaker / Mic · 16-bit PCM"
                 dotColor = Color.parseColor("#D94A4A")
-                toggleButton.text = "Stop Speaker"
+                toggleButton.text = "Stop Auspix"
                 btnBg = cardBgColor
                 btnFg = textColor
             }

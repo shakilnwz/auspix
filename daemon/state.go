@@ -31,22 +31,26 @@ type Paths struct {
 
 // State represents the persisted runtime state read by CLI and the Omarchy bar plugin.
 type State struct {
-	Status     string `json:"status"`
-	Mode       string `json:"mode"`
-	Target     string `json:"target"`
-	DeviceName string `json:"deviceName"`
-	Error      string `json:"error"`
-	SampleRate uint32 `json:"sampleRate"`
-	Channels   uint8  `json:"channels"`
-	PrevSink   string `json:"prevSink"`
-	ModuleID   string `json:"moduleId"`
-	PID        int    `json:"pid"`
-	UpdatedAt  string `json:"updatedAt"`
+	Status      string `json:"status"`
+	Mode        string `json:"mode"`
+	Direction   string `json:"direction"`
+	Target      string `json:"target"`
+	DeviceName  string `json:"deviceName"`
+	Error       string `json:"error"`
+	SampleRate  uint32 `json:"sampleRate"`
+	Channels    uint8  `json:"channels"`
+	PrevSink    string `json:"prevSink"`
+	ModuleID    string `json:"moduleId"`
+	PrevSource  string `json:"prevSource"`
+	MicModuleID string `json:"micModuleId"`
+	PID         int    `json:"pid"`
+	UpdatedAt   string `json:"updatedAt"`
 }
 
 // Config remembers the user's last connection preferences across sessions.
 type Config struct {
 	LastMode      string `json:"lastMode"`
+	LastDirection string `json:"lastDirection"`
 	LastWifiHost  string `json:"lastWifiHost"`
 	LastPort      int    `json:"lastPort"`
 	LastUSBSerial string `json:"lastUsbSerial"`
@@ -81,6 +85,7 @@ func ResolvePaths() (Paths, error) {
 func defaultState() State {
 	return State{
 		Status:     StatusDisconnected,
+		Direction:  DirectionSpeaker,
 		SampleRate: SampleRate,
 		Channels:   Channels,
 		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
@@ -89,7 +94,8 @@ func defaultState() State {
 
 func defaultConfig() Config {
 	return Config{
-		LastPort: DefaultPort,
+		LastDirection: DirectionSpeaker,
+		LastPort:      DefaultPort,
 	}
 }
 
@@ -132,6 +138,11 @@ func WriteState(paths Paths, st State) error {
 	if st.Status == "" {
 		st.Status = StatusDisconnected
 	}
+	if dir, _, err := ParseDirection(st.Direction); err == nil {
+		st.Direction = dir
+	} else {
+		st.Direction = DirectionSpeaker
+	}
 	if st.SampleRate == 0 {
 		st.SampleRate = SampleRate
 	}
@@ -159,6 +170,11 @@ func ReadState(paths Paths) State {
 	}
 	if st.Status == "" {
 		st.Status = StatusDisconnected
+	}
+	if dir, _, err := ParseDirection(st.Direction); err == nil {
+		st.Direction = dir
+	} else {
+		st.Direction = DirectionSpeaker
 	}
 	if st.SampleRate == 0 {
 		st.SampleRate = SampleRate
@@ -211,11 +227,14 @@ func ReadLiveState(paths Paths) State {
 		if !IsProcessAlive(pid) {
 			st.Status = StatusDisconnected
 			st.Mode = ""
+			st.Direction = DirectionSpeaker
 			st.Target = ""
 			st.DeviceName = ""
 			st.PID = 0
 			st.ModuleID = ""
 			st.PrevSink = ""
+			st.MicModuleID = ""
+			st.PrevSource = ""
 			st.Error = ""
 			_ = WriteState(paths, st)
 			RemovePID(paths)
@@ -234,6 +253,11 @@ func ReadConfig(paths Paths) Config {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return defaultConfig()
 	}
+	if dir, _, err := ParseDirection(cfg.LastDirection); err == nil {
+		cfg.LastDirection = dir
+	} else {
+		cfg.LastDirection = DirectionSpeaker
+	}
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
 	}
@@ -242,6 +266,11 @@ func ReadConfig(paths Paths) Config {
 
 // WriteConfig persists config.json atomically.
 func WriteConfig(paths Paths, cfg Config) error {
+	if dir, _, err := ParseDirection(cfg.LastDirection); err == nil {
+		cfg.LastDirection = dir
+	} else {
+		cfg.LastDirection = DirectionSpeaker
+	}
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
 	}

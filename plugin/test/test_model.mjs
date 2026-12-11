@@ -4,8 +4,16 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8");
 const Model = new Function(
-  source + "; return { sanitizeText, defaultState, parseState, parseScan, validateWifiHost };"
+  source + "; return { normalizeDirection, sanitizeText, defaultState, parseState, parseScan, validateWifiHost };"
 )();
+
+test("normalizeDirection handles valid and invalid directions", () => {
+  assert.equal(Model.normalizeDirection("speaker"), "speaker");
+  assert.equal(Model.normalizeDirection("MIC"), "mic");
+  assert.equal(Model.normalizeDirection("both"), "both");
+  assert.equal(Model.normalizeDirection("bogus"), "speaker");
+  assert.equal(Model.normalizeDirection(""), "speaker");
+});
 
 test("sanitizeText neutralizes markup-shaped input and control characters", () => {
   const malicious = '<img src="https://example.invalid/tracker">\n\t<b>Pixel & Phone</b>';
@@ -25,13 +33,14 @@ test("sanitizeText clamps overly long strings", () => {
   assert.ok(safe.endsWith("\u2026"));
 });
 
-test("parseState handles valid, missing, and malformed JSON", () => {
+test("parseState handles valid, missing, direction, and malformed JSON", () => {
   assert.deepEqual(Model.parseState(""), Model.defaultState());
   assert.deepEqual(Model.parseState("{not json"), Model.defaultState());
 
   const parsed = Model.parseState(JSON.stringify({
     status: "connected",
     mode: "wifi",
+    direction: "both",
     target: "192.168.0.105:48210",
     deviceName: "<script>alert(1)</script>",
     error: "",
@@ -42,13 +51,15 @@ test("parseState handles valid, missing, and malformed JSON", () => {
 
   assert.equal(parsed.status, "connected");
   assert.equal(parsed.mode, "wifi");
+  assert.equal(parsed.direction, "both");
   assert.equal(parsed.target, "192.168.0.105:48210");
   assert.equal(parsed.deviceName.includes("<"), false);
   assert.equal(parsed.pid, 1234);
 
-  const unknownStatus = Model.parseState(JSON.stringify({ status: "bogus", mode: "bt" }));
+  const unknownStatus = Model.parseState(JSON.stringify({ status: "bogus", mode: "bt", direction: "nope" }));
   assert.equal(unknownStatus.status, "disconnected");
   assert.equal(unknownStatus.mode, "");
+  assert.equal(unknownStatus.direction, "speaker");
 });
 
 test("parseScan bounds collection sizes and sanitizes device labels", () => {
@@ -63,7 +74,7 @@ test("parseScan bounds collection sizes and sanitizes device labels", () => {
       { name: 'Auspix-<img src="x">', host: "192.168.0.105", port: 48210 },
       { name: "InvalidPort", host: "192.168.0.106", port: 70000 }
     ],
-    config: { lastMode: "usb", lastWifiHost: "192.168.0.105", lastPort: 48210 },
+    config: { lastMode: "usb", lastDirection: "mic", lastWifiHost: "192.168.0.105", lastPort: 48210 },
     apkExists: true
   }));
 
@@ -74,6 +85,7 @@ test("parseScan bounds collection sizes and sanitizes device labels", () => {
   assert.equal(scan.wifi[0].name.includes("<"), false);
   assert.equal(scan.apkExists, true);
   assert.equal(scan.lastWifiHost, "192.168.0.105");
+  assert.equal(scan.lastDirection, "mic");
 });
 
 test("validateWifiHost accepts valid IPs/hosts and rejects unsafe strings", () => {

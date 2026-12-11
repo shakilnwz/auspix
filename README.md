@@ -1,11 +1,11 @@
 # Auspix
 
-Use your Android device as a desktop speaker over USB or Wi-Fi from Omarchy.
+Use your Android device as a desktop **speaker**, **microphone**, or **both** over USB or Wi-Fi from Omarchy.
 
 Auspix consists of three minimal components:
-- **`daemon/`** (`auspix`): a Go CLI and detached audio daemon that creates a temporary PipeWire/PulseAudio virtual sink (`Auspix_Speaker`), captures 48 kHz 16-bit stereo PCM via `parec`, and streams it over TCP.
-- **`plugin/`** (`shakilnwz.auspix`): an Omarchy shell bar widget that follows your theme and lets you connect or disconnect over USB or Wi-Fi.
-- **`android/`** (`dev.auspix.speaker`): a lightweight Kotlin Android speaker app that listens on TCP port `48210`, advertises itself via mDNS (`_auspix._tcp.`), and plays audio through a low-latency foreground `AudioTrack`.
+- **`daemon/`** (`auspix`): a Go CLI and detached audio daemon that creates temporary PipeWire/PulseAudio virtual devices (`Auspix_Speaker` sink and/or `Auspix_Mic` source), captures/plays 48 kHz 16-bit PCM, and streams bidirectionally over a single TCP connection.
+- **`plugin/`** (`shakilnwz.auspix`): an Omarchy shell bar widget that follows your theme and lets you choose `Speaker`, `Mic`, or `Both` and connect over USB or Wi-Fi.
+- **`android/`** (`dev.auspix.speaker`): a lightweight Kotlin Android app that listens on TCP port `48210`, advertises itself via mDNS (`_auspix._tcp.`), plays incoming speaker audio with `AudioTrack`, and captures phone mic audio with `AudioRecord` (using `VOICE_COMMUNICATION` + Android's `AcousticEchoCanceler` and `NoiseSuppressor` when both speaker and mic are active).
 
 ## Why Reverse TCP?
 
@@ -36,32 +36,32 @@ Then install onto a USB-connected phone (with USB debugging enabled):
 auspix install-apk
 ```
 
-Or copy `~/.local/share/auspix/auspix.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) to your phone and install it manually.
+Or copy `~/.local/share/auspix/auspix.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) to your phone and install it manually. When prompted on Android, allow **Microphone** permission if you plan to use `Mic` or `Both` mode (speaker-only still works without microphone permission).
 
 ## Usage
 
 ### Omarchy Bar Widget
-- **Left click**: open the Auspix popup panel to see detected USB/Wi-Fi devices, enter a phone IP address, install the APK, or connect/disconnect.
-- **Right click**: toggle quick connect (using last target) / disconnect.
+- **Left click**: open the Auspix popup panel to pick **Speaker / Mic / Both**, connect to USB or Wi-Fi devices, enter a phone IP address, or install the APK.
+- **Right click**: toggle quick connect (using last target and direction) / disconnect.
 - **Keyboard inside panel**: `r` refreshes device scan, `Escape` closes the panel (or leaves the IP text field first).
 
 ### USB Mode
 1. Enable **USB debugging** on your Android device and plug in the USB cable.
-2. Click the USB device in the Auspix bar popup (or run `auspix connect --usb`).
-3. Auspix sets up `adb forward`, launches the app if needed, and switches desktop audio to your phone.
+2. Pick **Speaker**, **Mic**, or **Both** in the Auspix bar popup and click **Connect** on the USB device (or run `auspix connect --usb --direction both`).
+3. Auspix sets up `adb forward`, launches the app if needed, and switches your desktop speaker/microphone cleanly (restoring your previous devices on disconnect).
 
 ### Wi-Fi Mode
-1. Open **Auspix** on your Android phone (same Wi-Fi network) and tap **Start Speaker**.
-2. Pick the discovered device in the Omarchy bar popup or enter the IP shown on the phone (e.g. `192.168.0.105`) and press `Enter` (or run `auspix connect --wifi 192.168.0.105`).
+1. Open **Auspix** on your Android phone (same Wi-Fi network) and tap **Start Auspix**.
+2. Pick the discovered device in the Omarchy bar popup or enter the IP shown on the phone (e.g. `192.168.0.105`) and press `Enter` (or run `auspix connect --wifi 192.168.0.105 --direction mic`).
 
 ## CLI Commands
 
 | Command | Description |
 |---|---|
-| `auspix connect --usb [serial]` | Stream audio to a USB-connected Android device |
-| `auspix connect --wifi <host[:port]>` | Stream audio to an Android device over Wi-Fi |
-| `auspix connect --last` | Reconnect to the last used target |
-| `auspix disconnect` | Stop streaming and restore the previous audio sink |
+| `auspix connect --usb [serial] [--direction speaker\|mic\|both]` | Stream audio over USB (`adb forward`) |
+| `auspix connect --wifi <host[:port]> [--direction speaker\|mic\|both]` | Stream audio over Wi-Fi |
+| `auspix connect --last [--direction speaker\|mic\|both]` | Reconnect using last saved target |
+| `auspix disconnect` | Stop streaming and restore previous sink/source |
 | `auspix status [--json]` | Print live connection state |
 | `auspix scan [--json]` | List detected USB and mDNS Wi-Fi devices |
 | `auspix install-apk [--serial <id>]` | Install the Auspix APK over ADB |
@@ -69,8 +69,8 @@ Or copy `~/.local/share/auspix/auspix.apk` (or `android/app/build/outputs/apk/de
 ## Building & Testing
 
 ```bash
-# Go daemon unit + loopback tests
-cd daemon && go test -race -v ./...
+# Go daemon unit + bidirectional loopback tests
+cd daemon && go test -count=1 -race -v ./...
 
 # Plugin JS model & sanitization tests
 node plugin/test/test_model.mjs

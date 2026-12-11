@@ -27,12 +27,12 @@ type scanResult struct {
 }
 
 func printUsage() {
-	fmt.Fprint(os.Stderr, `auspix - stream Omarchy desktop audio to an Android speaker
+	fmt.Fprint(os.Stderr, `auspix - stream audio between Omarchy and an Android device
 
 Usage:
-  auspix connect --usb [serial] [--port 48210] [--no-wait]
-  auspix connect --wifi <host[:port]> [--port 48210] [--no-wait]
-  auspix connect --last [--no-wait]
+  auspix connect --usb [serial] [--direction speaker|mic|both] [--port 48210] [--no-wait]
+  auspix connect --wifi <host[:port]> [--direction speaker|mic|both] [--port 48210] [--no-wait]
+  auspix connect --last [--direction speaker|mic|both] [--no-wait]
   auspix disconnect
   auspix status [--json]
   auspix scan [--json]
@@ -85,6 +85,7 @@ func cmdConnect(paths Paths, args []string) int {
 	useUSB := fs.Bool("usb", false, "connect over USB (adb)")
 	wifiHost := fs.String("wifi", "", "connect over Wi-Fi host[:port]")
 	useLast := fs.Bool("last", false, "reconnect using last saved target")
+	directionFlag := fs.String("direction", "", "audio direction: speaker, mic, or both")
 	port := fs.Int("port", 0, "TCP port (default 48210)")
 	noWait := fs.Bool("no-wait", false, "return immediately without waiting for connected state")
 	if err := fs.Parse(args); err != nil {
@@ -100,6 +101,20 @@ func cmdConnect(paths Paths, args []string) int {
 		resolvedPort = DefaultPort
 	}
 
+	rawDir := *directionFlag
+	if strings.TrimSpace(rawDir) == "" {
+		if *useLast && cfg.LastDirection != "" {
+			rawDir = cfg.LastDirection
+		} else {
+			rawDir = DirectionSpeaker
+		}
+	}
+	resolvedDirection, _, dirErr := ParseDirection(rawDir)
+	if dirErr != nil {
+		fmt.Fprintln(os.Stderr, dirErr)
+		return 1
+	}
+
 	mode := ""
 	serial := ""
 	target := ""
@@ -113,7 +128,6 @@ func cmdConnect(paths Paths, args []string) int {
 			mode = "usb"
 			serial = cfg.LastUSBSerial
 		} else {
-			// Prefer an attached USB device if available, otherwise fail cleanly.
 			devs, err := ListUSBDevices(context.Background())
 			if err == nil {
 				for _, d := range devs {
@@ -175,7 +189,7 @@ func cmdConnect(paths Paths, args []string) int {
 		return 1
 	}
 
-	daemonArgs := []string{"_daemon", "--mode", mode, "--port", strconv.Itoa(resolvedPort)}
+	daemonArgs := []string{"_daemon", "--mode", mode, "--direction", resolvedDirection, "--port", strconv.Itoa(resolvedPort)}
 	if serial != "" {
 		daemonArgs = append(daemonArgs, "--serial", serial)
 	}
@@ -183,10 +197,10 @@ func cmdConnect(paths Paths, args []string) int {
 		daemonArgs = append(daemonArgs, "--target", target)
 	}
 
-	// Write connecting state before spawn so wait loop sees our fresh timestamp/status.
 	_ = WriteState(paths, State{
 		Status:     StatusConnecting,
 		Mode:       mode,
+		Direction:  resolvedDirection,
 		Target:     firstNonEmpty(target, serial),
 		SampleRate: SampleRate,
 		Channels:   Channels,
@@ -198,7 +212,7 @@ func cmdConnect(paths Paths, args []string) int {
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		writeErrorState(paths, mode, firstNonEmpty(target, serial), fmt.Errorf("start auspix daemon: %w", err))
+		writeErrorState(paths, mode, firstNonEmpty(target, serial), resolvedDirection, fmt.Errorf("start auspix daemon: %w", err))
 		return 1
 	}
 	childPID := cmd.Process.Pid
@@ -212,7 +226,7 @@ func cmdConnect(paths Paths, args []string) int {
 	for time.Now().Before(deadline) {
 		st := ReadState(paths)
 		if st.Status == StatusConnected && st.PID == childPID {
-			fmt.Printf("Connected (%s) -> %s\n", st.Mode, st.Target)
+			fmt.Printf("Connected (%s, %s) -> %s\n", st.Mode, st.Direction, st.Target)
 			return 0
 		}
 		if st.Status == StatusError {
@@ -252,11 +266,13 @@ func stopExistingDaemon(paths Paths) {
 	}
 
 	st := ReadState(paths)
-	// Clean up audio only if a session was running or persisted a virtual sink module.
-	if pid > 0 || st.ModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting {
+	// Clean up audio only if a session was running or persisted virtual audio modules.
+	if pid > 0 || st.ModuleID != "" || st.MicModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting {
 		audio := NewAudioSession()
 		audio.PrevSink = st.PrevSink
 		audio.ModuleID = st.ModuleID
+		audio.PrevSource = st.PrevSource
+		audio.MicModuleID = st.MicModuleID
 		_ = audio.Cleanup()
 	}
 	if st.Mode == "usb" && st.Target != "" {
@@ -290,7 +306,7 @@ func cmdStatus(paths Paths, args []string) int {
 	}
 
 	if st.Status == StatusConnected {
-		fmt.Printf("connected (%s): %s\n", st.Mode, firstNonEmpty(st.DeviceName, st.Target))
+		fmt.Printf("connected (%s, %s): %s\n", st.Mode, st.Direction, firstNonEmpty(st.DeviceName, st.Target))
 	} else if st.Status == StatusError {
 		fmt.Printf("error: %s\n", st.Error)
 	} else {
@@ -428,13 +444,14 @@ func cmdInternalDaemon(paths Paths, args []string) int {
 	fs := flag.NewFlagSet("_daemon", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	mode := fs.String("mode", "", "usb or wifi")
+	direction := fs.String("direction", DirectionSpeaker, "speaker, mic, or both")
 	serial := fs.String("serial", "", "adb serial")
 	target := fs.String("target", "", "wifi host")
 	port := fs.Int("port", DefaultPort, "tcp port")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	return RunDaemon(paths, *mode, *target, *serial, *port)
+	return RunDaemon(paths, *mode, *target, *serial, *direction, *port)
 }
 
 func firstNonEmpty(values ...string) string {

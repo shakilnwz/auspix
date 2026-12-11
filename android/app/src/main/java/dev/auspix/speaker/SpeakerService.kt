@@ -1,5 +1,6 @@
 package dev.auspix.speaker
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +8,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -28,13 +34,19 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.max
 
 sealed class SpeakerState {
     data object Stopped : SpeakerState()
     data object Waiting : SpeakerState()
-    data class Connected(val clientLabel: String, val sampleRate: Int, val channels: Int) : SpeakerState()
+    data class Connected(
+        val clientLabel: String,
+        val sampleRate: Int,
+        val speakerEnabled: Boolean,
+        val micEnabled: Boolean
+    ) : SpeakerState()
     data class Error(val message: String) : SpeakerState()
 }
 
@@ -46,8 +58,15 @@ class SpeakerService : Service() {
         const val DEFAULT_PORT = 48210
         private const val CHANNEL_ID = "auspix_speaker"
         private const val NOTIFICATION_ID = 101
-        private const val HEADER_SIZE = 12
+        private const val HEADER_SIZE = 16
+        private const val PROTOCOL_VERSION = 2
+        private const val FLAG_SPEAKER = 0x01
+        private const val FLAG_MIC = 0x02
+        private const val ACK_OK: Byte = 0x00
+        private const val ACK_MIC_PERMISSION_DENIED: Byte = 0x01
+        private const val ACK_AUDIO_INIT_FAILED: Byte = 0x02
         private const val CHUNK_BYTES = 3840
+        private const val MIC_CHUNK_BYTES = 1920
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val listeners = CopyOnWriteArraySet<(SpeakerState) -> Unit>()
@@ -99,7 +118,12 @@ class SpeakerService : Service() {
             return START_NOT_STICKY
         }
 
-        startForegroundWithNotification("Waiting for PC on port $DEFAULT_PORT")
+        val notifText = when (val st = currentState) {
+            is SpeakerState.Connected -> activeNotificationText(st.clientLabel, st.speakerEnabled, st.micEnabled)
+            else -> "Waiting for PC on port $DEFAULT_PORT"
+        }
+        startForegroundWithNotification(notifText)
+
         if (!running) {
             running = true
             acquireLocks()
@@ -122,6 +146,19 @@ class SpeakerService : Service() {
         releaseLocks()
         publishState(SpeakerState.Stopped)
         super.onDestroy()
+    }
+
+    private fun activeNotificationText(label: String, speaker: Boolean, mic: Boolean): String {
+        val route = when {
+            speaker && mic -> "Speaker + Mic"
+            mic -> "Mic"
+            else -> "Speaker"
+        }
+        return "$route active ($label)"
+    }
+
+    private fun hasMicPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun createNotificationChannel() {
@@ -169,7 +206,13 @@ class SpeakerService : Service() {
 
     private fun startForegroundWithNotification(text: String) {
         val notification = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            if (hasMicPermission()) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIFICATION_ID, notification, types)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -295,7 +338,7 @@ class SpeakerService : Service() {
 
                     // Replace any lingering connection immediately so reconnects work cleanly.
                     setActiveClient(client)
-                    thread(name = "auspix-play", isDaemon = true) {
+                    thread(name = "auspix-session", isDaemon = true) {
                         handleClient(client)
                     }
                 }
@@ -309,14 +352,22 @@ class SpeakerService : Service() {
 
     private fun handleClient(socket: Socket) {
         var track: AudioTrack? = null
+        var recorder: AudioRecord? = null
+        var aec: AcousticEchoCanceler? = null
+        var ns: NoiseSuppressor? = null
+        var micThread: Thread? = null
+        val sessionActive = AtomicBoolean(true)
+
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             socket.tcpNoDelay = true
-            socket.soTimeout = 10_000
+            socket.soTimeout = 3_000
 
             val input = DataInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
             val header = ByteArray(HEADER_SIZE)
             input.readFully(header)
+            socket.soTimeout = 0
 
             if (header[0] != 'A'.code.toByte() ||
                 header[1] != 'S'.code.toByte() ||
@@ -326,75 +377,223 @@ class SpeakerService : Service() {
                 return
             }
 
-            val bb = ByteBuffer.wrap(header, 4, 8).order(ByteOrder.BIG_ENDIAN)
+            val bb = ByteBuffer.wrap(header, 4, 12).order(ByteOrder.BIG_ENDIAN)
             val version = bb.short.toInt() and 0xFFFF
             val sampleRate = bb.int
-            val channels = bb.get().toInt() and 0xFF
+            val speakerChannels = bb.get().toInt() and 0xFF
             val bits = bb.get().toInt() and 0xFF
+            val flags = bb.get().toInt() and 0xFF
+            val micChannels = bb.get().toInt() and 0xFF
 
-            if (version != 1 || sampleRate !in 8000..384000 || channels !in 1..2 || bits != 16) {
+            val wantSpeaker = (flags and FLAG_SPEAKER) != 0
+            val wantMic = (flags and FLAG_MIC) != 0
+            if (version != PROTOCOL_VERSION ||
+                sampleRate !in 8000..384000 ||
+                bits != 16 ||
+                (!wantSpeaker && !wantMic) ||
+                (flags and (FLAG_SPEAKER or FLAG_MIC).inv()) != 0 ||
+                (wantSpeaker && speakerChannels !in 1..2) ||
+                (wantMic && micChannels !in 1..2)
+            ) {
                 return
             }
 
-            val channelMask = if (channels == 1) {
-                AudioFormat.CHANNEL_OUT_MONO
-            } else {
-                AudioFormat.CHANNEL_OUT_STEREO
+            if (wantMic && !hasMicPermission()) {
+                output.write(byteArrayOf(ACK_MIC_PERMISSION_DENIED))
+                output.flush()
+                return
             }
-            val frameBytes = channels * 2
-            val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-            val target40ms = ((sampleRate * frameBytes * 40) / 1000).let { bytes ->
-                bytes - (bytes % frameBytes)
-            }
-            val bufferSize = max(minBuf, target40ms)
 
-            val audioTrack = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
+            if (wantSpeaker) {
+                val channelMask = if (speakerChannels == 1) {
+                    AudioFormat.CHANNEL_OUT_MONO
+                } else {
+                    AudioFormat.CHANNEL_OUT_STEREO
+                }
+                val frameBytes = speakerChannels * 2
+                val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+                val target40ms = ((sampleRate * frameBytes * 40) / 1000).let { bytes ->
+                    bytes - (bytes % frameBytes)
+                }
+                val bufferSize = max(minBuf, target40ms)
+
+                // Use VOICE_COMMUNICATION attributes when both mic and speaker run so Android AEC tracks playback.
+                val usage = if (wantMic) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+                val content = if (wantMic) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC
+
+                val audioTrack = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(usage)
+                            .setContentType(content)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelMask)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    .setBufferSizeInBytes(bufferSize)
+                    .build()
+
+                if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
+                    audioTrack.release()
+                    output.write(byteArrayOf(ACK_AUDIO_INIT_FAILED))
+                    output.flush()
+                    return
+                }
+                track = audioTrack
+            }
+
+            if (wantMic) {
+                val micMask = if (micChannels == 1) {
+                    AudioFormat.CHANNEL_IN_MONO
+                } else {
+                    AudioFormat.CHANNEL_IN_STEREO
+                }
+                val micFrameBytes = micChannels * 2
+                val minRecBuf = AudioRecord.getMinBufferSize(sampleRate, micMask, AudioFormat.ENCODING_PCM_16BIT)
+                val rec40ms = ((sampleRate * micFrameBytes * 40) / 1000).let { bytes ->
+                    bytes - (bytes % micFrameBytes)
+                }
+                val recBufSize = max(minRecBuf, rec40ms)
+                val audioSource = if (wantSpeaker) {
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                } else {
+                    MediaRecorder.AudioSource.MIC
+                }
+
+                val audioRecord = AudioRecord(
+                    audioSource,
+                    sampleRate,
+                    micMask,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    recBufSize
                 )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(channelMask)
-                        .build()
-                )
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                .setBufferSizeInBytes(bufferSize)
-                .build()
-            track = audioTrack
-            audioTrack.play()
+                if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                    audioRecord.release()
+                    output.write(byteArrayOf(ACK_AUDIO_INIT_FAILED))
+                    output.flush()
+                    return
+                }
+                recorder = audioRecord
+
+                if (wantSpeaker && AcousticEchoCanceler.isAvailable()) {
+                    try {
+                        aec = AcousticEchoCanceler.create(audioRecord.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    try {
+                        ns = NoiseSuppressor.create(audioRecord.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            // Re-affirm foreground service type before starting AudioRecord in case permission was granted live.
+            if (wantMic) {
+                mainHandler.post {
+                    if (running) {
+                        startForegroundWithNotification("Starting audio stream…")
+                    }
+                }
+            }
+
+            track?.play()
+            recorder?.startRecording()
+
+            output.write(byteArrayOf(ACK_OK))
+            output.flush()
 
             val remoteHost = socket.inetAddress?.hostAddress ?: "PC"
             val label = if (remoteHost == "127.0.0.1" || remoteHost == "::1") "PC (USB)" else remoteHost
-            publishState(SpeakerState.Connected(label, sampleRate, channels))
-            updateNotification("Playing from $label")
+            publishState(SpeakerState.Connected(label, sampleRate, wantSpeaker, wantMic))
+            updateNotification(activeNotificationText(label, wantSpeaker, wantMic))
 
-            val buf = ByteArray(CHUNK_BYTES)
-            while (running) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n == 0) continue
-                val written = audioTrack.write(buf, 0, n, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) break
+            if (wantMic && recorder != null) {
+                val activeRecorder = recorder
+                micThread = thread(name = "auspix-mic", isDaemon = true) {
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                        val micBuf = ByteArray(MIC_CHUNK_BYTES)
+                        while (running && sessionActive.get()) {
+                            val read = activeRecorder.read(micBuf, 0, micBuf.size, AudioRecord.READ_BLOCKING)
+                            if (read <= 0) break
+                            output.write(micBuf, 0, read)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        sessionActive.set(false)
+                        try {
+                            socket.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+
+            if (wantSpeaker && track != null) {
+                val activeTrack = track
+                val spkBuf = ByteArray(CHUNK_BYTES)
+                while (running && sessionActive.get()) {
+                    val n = input.read(spkBuf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    val written = activeTrack.write(spkBuf, 0, n, AudioTrack.WRITE_BLOCKING)
+                    if (written < 0) break
+                }
+            } else {
+                // In mic-only mode, watch input stream so PC disconnect ends the mic thread promptly.
+                val drain = ByteArray(64)
+                while (running && sessionActive.get()) {
+                    val n = input.read(drain)
+                    if (n < 0) break
+                }
             }
         } catch (_: EOFException) {
         } catch (_: Exception) {
         } finally {
+            sessionActive.set(false)
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+            try {
+                recorder?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                micThread?.join(500)
+            } catch (_: Exception) {
+            }
+            try {
+                aec?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                ns?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                recorder?.release()
+            } catch (_: Exception) {
+            }
             try {
                 track?.stop()
             } catch (_: Exception) {
             }
             try {
                 track?.release()
-            } catch (_: Exception) {
-            }
-            try {
-                socket.close()
             } catch (_: Exception) {
             }
             synchronized(socketLock) {
