@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"io"
 	"net"
 	"strings"
@@ -28,6 +29,176 @@ func TestValidateWifiTarget(t *testing.T) {
 	}
 }
 
+func TestPerformHandshakeAuthFlows(t *testing.T) {
+	const testPin = "482913"
+	nonce := []byte("0123456789abcdef")
+
+	t.Run("valid PIN with approval pending then OK", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		go func() {
+			hdr, err := DecodeHandshake(c2)
+			if err != nil {
+				return
+			}
+			_, _ = c2.Write(append([]byte{AuthPinRequired}, nonce...))
+			var macBuf [AuthMACSize]byte
+			if _, err := io.ReadFull(c2, macBuf[:]); err != nil {
+				return
+			}
+			expected := ComputeAuthMAC(testPin, nonce, hdr.ClientID, hdr.Flags)
+			if !hmac.Equal(macBuf[:], expected[:]) {
+				_, _ = c2.Write([]byte{AckInvalidPin})
+				return
+			}
+			_, _ = c2.Write([]byte{AckApprovalPending})
+			time.Sleep(20 * time.Millisecond)
+			_, _ = c2.Write([]byte{AckOK})
+		}()
+
+		pendingCalled := false
+		hc := HandshakeConfig{
+			SampleRate:      SampleRate,
+			SpeakerChannels: Channels,
+			BitsPerSample:   BitsPerSample,
+			Flags:           FlagSpeaker | FlagMic,
+			MicChannels:     MicChannels,
+			ClientID:        "pc-1",
+			ClientName:      "Omarchy",
+			Pin:             testPin,
+		}
+		if err := PerformHandshake(context.Background(), c1, hc, func() { pendingCalled = true }); err != nil {
+			t.Fatalf("PerformHandshake failed: %v", err)
+		}
+		if !pendingCalled {
+			t.Fatal("expected onPending callback to run")
+		}
+	})
+
+	t.Run("invalid PIN rejected", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		go func() {
+			hdr, err := DecodeHandshake(c2)
+			if err != nil {
+				return
+			}
+			_, _ = c2.Write(append([]byte{AuthPinRequired}, nonce...))
+			var macBuf [AuthMACSize]byte
+			_, _ = io.ReadFull(c2, macBuf[:])
+			expected := ComputeAuthMAC(testPin, nonce, hdr.ClientID, hdr.Flags)
+			if !hmac.Equal(macBuf[:], expected[:]) {
+				_, _ = c2.Write([]byte{AckInvalidPin})
+				return
+			}
+			_, _ = c2.Write([]byte{AckOK})
+		}()
+
+		hc := HandshakeConfig{
+			SampleRate:      SampleRate,
+			SpeakerChannels: Channels,
+			BitsPerSample:   BitsPerSample,
+			Flags:           FlagSpeaker,
+			MicChannels:     MicChannels,
+			ClientID:        "pc-1",
+			ClientName:      "Omarchy",
+			Pin:             "000000",
+		}
+		err := PerformHandshake(context.Background(), c1, hc, nil)
+		if err == nil || !strings.Contains(err.Error(), "invalid PIN") {
+			t.Fatalf("expected invalid PIN error, got %v", err)
+		}
+	})
+
+	t.Run("missing PIN on AuthPinRequired rejected client-side", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		go func() {
+			_, _ = DecodeHandshake(c2)
+			_, _ = c2.Write(append([]byte{AuthPinRequired}, nonce...))
+		}()
+
+		hc := HandshakeConfig{
+			SampleRate:      SampleRate,
+			SpeakerChannels: Channels,
+			BitsPerSample:   BitsPerSample,
+			Flags:           FlagSpeaker,
+			MicChannels:     MicChannels,
+			ClientID:        "pc-1",
+			ClientName:      "Omarchy",
+			Pin:             "",
+		}
+		err := PerformHandshake(context.Background(), c1, hc, nil)
+		if err == nil || !strings.Contains(err.Error(), "PIN required") {
+			t.Fatalf("expected PIN required error, got %v", err)
+		}
+	})
+
+	t.Run("approval denied returns rejected error", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		go func() {
+			_, _ = DecodeHandshake(c2)
+			_, _ = c2.Write(append([]byte{AuthPinRequired}, nonce...))
+			var macBuf [AuthMACSize]byte
+			_, _ = io.ReadFull(c2, macBuf[:])
+			_, _ = c2.Write([]byte{AckApprovalPending})
+			_, _ = c2.Write([]byte{AckRejected})
+		}()
+
+		hc := HandshakeConfig{
+			SampleRate:      SampleRate,
+			SpeakerChannels: Channels,
+			BitsPerSample:   BitsPerSample,
+			Flags:           FlagSpeaker,
+			MicChannels:     MicChannels,
+			ClientID:        "pc-1",
+			ClientName:      "Omarchy",
+			Pin:             testPin,
+		}
+		err := PerformHandshake(context.Background(), c1, hc, nil)
+		if err == nil || !strings.Contains(err.Error(), "denied") {
+			t.Fatalf("expected denied error, got %v", err)
+		}
+	})
+
+	t.Run("USB AuthNone bypasses PIN", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		go func() {
+			_, _ = DecodeHandshake(c2)
+			_, _ = c2.Write(append([]byte{AuthNone}, nonce...))
+			var macBuf [AuthMACSize]byte
+			_, _ = io.ReadFull(c2, macBuf[:])
+			_, _ = c2.Write([]byte{AckOK})
+		}()
+
+		hc := HandshakeConfig{
+			SampleRate:      SampleRate,
+			SpeakerChannels: Channels,
+			BitsPerSample:   BitsPerSample,
+			Flags:           FlagSpeaker,
+			MicChannels:     MicChannels,
+			ClientID:        "pc-1",
+			ClientName:      "Omarchy",
+			Pin:             "",
+		}
+		if err := PerformHandshake(context.Background(), c1, hc, nil); err != nil {
+			t.Fatalf("USB AuthNone failed: %v", err)
+		}
+	})
+}
+
 func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -44,6 +215,9 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 		micPayload[i] = byte((i + 31) % 241)
 	}
 
+	const testPin = "482913"
+	nonce := []byte("fedcba9876543210")
+
 	serverHdrCh := make(chan Header, 1)
 	serverSpkCh := make(chan []byte, 1)
 	serverErrCh := make(chan error, 1)
@@ -56,25 +230,33 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 		}
 		defer conn.Close()
 
-		var hdrBuf [HeaderSize]byte
-		if _, rErr := io.ReadFull(conn, hdrBuf[:]); rErr != nil {
-			serverErrCh <- rErr
-			return
-		}
-		hdr, hErr := DecodeHeader(hdrBuf[:])
+		hdr, hErr := DecodeHandshake(conn)
 		if hErr != nil {
 			serverErrCh <- hErr
 			return
 		}
 		serverHdrCh <- hdr
 
+		if _, wErr := conn.Write(append([]byte{AuthPinRequired}, nonce...)); wErr != nil {
+			serverErrCh <- wErr
+			return
+		}
+		var macBuf [AuthMACSize]byte
+		if _, rErr := io.ReadFull(conn, macBuf[:]); rErr != nil {
+			serverErrCh <- rErr
+			return
+		}
+		expected := ComputeAuthMAC(testPin, nonce, hdr.ClientID, hdr.Flags)
+		if !hmac.Equal(macBuf[:], expected[:]) {
+			_, _ = conn.Write([]byte{AckInvalidPin})
+			return
+		}
 		if _, wErr := conn.Write([]byte{AckOK}); wErr != nil {
 			serverErrCh <- wErr
 			return
 		}
 
-		// Send mic bytes in an odd-sized split first to exercise sample alignment carry,
-		// while concurrently reading all speaker PCM before closing the socket.
+		// Send mic bytes in an odd-sized split first to exercise sample alignment carry.
 		if _, wErr := conn.Write(micPayload[:3]); wErr != nil {
 			serverErrCh <- wErr
 			return
@@ -97,13 +279,26 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 		t.Fatalf("Dial: %v", err)
 	}
 
-	// Keep speakerReader open briefly until server closes write side of mic, or let speaker finish after writing.
-	var micOut bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := StreamAudio(ctx, conn, bytes.NewReader(spkPayload), &micOut, SampleRate, Channels, BitsPerSample, FlagSpeaker|FlagMic, MicChannels); err != nil {
-		t.Fatalf("StreamAudio: %v", err)
+	hc := HandshakeConfig{
+		SampleRate:      SampleRate,
+		SpeakerChannels: Channels,
+		BitsPerSample:   BitsPerSample,
+		Flags:           FlagSpeaker | FlagMic,
+		MicChannels:     MicChannels,
+		ClientID:        "client-abc",
+		ClientName:      "omarchy",
+		Pin:             testPin,
+	}
+	if err := PerformHandshake(ctx, conn, hc, nil); err != nil {
+		t.Fatalf("PerformHandshake: %v", err)
+	}
+
+	var micOut bytes.Buffer
+	if err := StreamPCMStreams(ctx, conn, bytes.NewReader(spkPayload), &micOut, SampleRate, Channels, BitsPerSample, FlagSpeaker|FlagMic, MicChannels); err != nil {
+		t.Fatalf("StreamPCMStreams: %v", err)
 	}
 	_ = conn.Close()
 
@@ -111,7 +306,7 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 	case sErr := <-serverErrCh:
 		t.Fatalf("server error: %v", sErr)
 	case hdr := <-serverHdrCh:
-		if hdr.Flags != (FlagSpeaker|FlagMic) || hdr.MicChannels != MicChannels {
+		if hdr.Flags != (FlagSpeaker|FlagMic) || hdr.MicChannels != MicChannels || hdr.ClientID != "client-abc" {
 			t.Fatalf("unexpected header: %+v", hdr)
 		}
 	case <-time.After(2 * time.Second):
@@ -134,34 +329,12 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 	}
 }
 
-func TestStreamAudioMicOnlyAndAckDenied(t *testing.T) {
-	// Test AckMicPermissionDenied stops cleanly with descriptive error.
+func TestStreamPCMStreamsCancel(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
 
 	go func() {
-		var hdr [HeaderSize]byte
-		_, _ = io.ReadFull(c2, hdr[:])
-		_, _ = c2.Write([]byte{AckMicPermissionDenied})
-	}()
-
-	var micOut bytes.Buffer
-	err := StreamAudio(context.Background(), c1, nil, &micOut, SampleRate, Channels, BitsPerSample, FlagMic, MicChannels)
-	if err == nil || !strings.Contains(err.Error(), "microphone permission") {
-		t.Fatalf("expected microphone permission error, got %v", err)
-	}
-}
-
-func TestStreamAudioCancel(t *testing.T) {
-	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
-
-	go func() {
-		var hdr [HeaderSize]byte
-		_, _ = io.ReadFull(c2, hdr[:])
-		_, _ = c2.Write([]byte{AckOK})
 		buf := make([]byte, 4096)
 		for {
 			if _, err := c2.Read(buf); err != nil {
@@ -176,7 +349,7 @@ func TestStreamAudioCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- StreamAudio(ctx, c1, pr, nil, SampleRate, Channels, BitsPerSample, FlagSpeaker, MicChannels)
+		done <- StreamPCMStreams(ctx, c1, pr, nil, SampleRate, Channels, BitsPerSample, FlagSpeaker, MicChannels)
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -189,7 +362,7 @@ func TestStreamAudioCancel(t *testing.T) {
 			t.Fatalf("expected nil error on clean cancel, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("StreamAudio did not stop after cancellation")
+		t.Fatal("StreamPCMStreams did not stop after cancellation")
 	}
 }
 
@@ -210,15 +383,15 @@ func (f *fakeCmd) Run(_ context.Context, name string, args ...string) (string, e
 func TestAudioSessionBothAndIdempotentCleanup(t *testing.T) {
 	runner := &fakeCmd{
 		out: map[string]string{
-			"pactl list short modules":                                                                                                                               "12\tmodule-null-sink\tsink_name=auspix\n13\tmodule-null-sink\tsink_name=auspix_mic\n",
-			"pactl get-default-sink":                                                                                                                                 "bluez_output.84_AC_60_93_2D_7C.1\n",
-			"pactl get-default-source":                                                                                                                               "alsa_input.pci-0000_00_1f.3.analog-stereo\n",
-			"pactl load-module module-null-sink sink_name=auspix sink_properties=device.description=Auspix_Speaker rate=48000 channels=2 format=s16le":                   "99\n",
+			"pactl list short modules":                                                                                                                                                       "12\tmodule-null-sink\tsink_name=auspix\n13\tmodule-null-sink\tsink_name=auspix_mic\n",
+			"pactl get-default-sink":                                                                                                                                                         "bluez_output.84_AC_60_93_2D_7C.1\n",
+			"pactl get-default-source":                                                                                                                                                       "alsa_input.pci-0000_00_1f.3.analog-stereo\n",
+			"pactl load-module module-null-sink sink_name=auspix sink_properties=device.description=Auspix_Speaker rate=48000 channels=2 format=s16le":                                           "99\n",
 			"pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=auspix_mic channel_map=mono rate=48000 format=s16le sink_properties=device.description=Auspix_Mic": "100\n",
-			"pactl list short sink-inputs":                                                                                                                           "101\t57\tPipeWire\tfloat32le\n",
-			"pactl list short source-outputs":                                                                                                                        "201\t60\tPipeWire\ts16le\n",
-			"pactl list short sinks":                                                                                                                                 "57\tbluez_output.84_AC_60_93_2D_7C.1\tPipeWire\n88\tauspix\tPipeWire\n",
-			"pactl list short sources":                                                                                                                               "60\talsa_input.pci-0000_00_1f.3.analog-stereo\tPipeWire\n89\tauspix_mic\tPipeWire\n",
+			"pactl list short sink-inputs":                                                                                                                                                   "101\t57\tPipeWire\tfloat32le\n",
+			"pactl list short source-outputs":                                                                                                                                                "201\t60\tPipeWire\ts16le\n",
+			"pactl list short sinks":                                                                                                                                                         "57\tbluez_output.84_AC_60_93_2D_7C.1\tPipeWire\n88\tauspix\tPipeWire\n",
+			"pactl list short sources":                                                                                                                                                       "60\talsa_input.pci-0000_00_1f.3.analog-stereo\tPipeWire\n89\tauspix_mic\tPipeWire\n",
 		},
 	}
 
@@ -292,7 +465,6 @@ func TestAudioSessionMicOnlyAndCleanupGuard(t *testing.T) {
 		t.Fatalf("mic-only mode must not call set-default-sink:\n%s", joined)
 	}
 
-	// Also verify Cleanup with no auspix nodes touches neither default sink nor default source.
 	runner2 := &fakeCmd{
 		out: map[string]string{
 			"pactl list short sinks":   "57\talsa_output.pci\tPipeWire\n",

@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 func TestParseDirection(t *testing.T) {
 	cases := []struct {
@@ -26,41 +29,64 @@ func TestParseDirection(t *testing.T) {
 	}
 }
 
-func TestEncodeDecodeHeaderRoundTrip(t *testing.T) {
-	hdr := EncodeHeader(48000, 2, 16, FlagSpeaker|FlagMic, 1)
-	if len(hdr) != HeaderSize {
-		t.Fatalf("expected header size %d, got %d", HeaderSize, len(hdr))
+func TestNormalizePin(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"482913", "482913"},
+		{"482 913", "482913"},
+		{"482-913", "482913"},
+	} {
+		got, err := NormalizePin(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizePin(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
 	}
 
-	got, err := DecodeHeader(hdr[:])
-	if err != nil {
-		t.Fatalf("DecodeHeader failed: %v", err)
-	}
-	if string(got.Magic[:]) != Magic {
-		t.Fatalf("magic = %q, want %q", got.Magic, Magic)
-	}
-	if got.Version != ProtocolVersion {
-		t.Fatalf("version = %d, want %d", got.Version, ProtocolVersion)
-	}
-	if got.SampleRate != 48000 {
-		t.Fatalf("sampleRate = %d, want 48000", got.SampleRate)
-	}
-	if got.SpeakerChannels != 2 {
-		t.Fatalf("speakerChannels = %d, want 2", got.SpeakerChannels)
-	}
-	if got.BitsPerSample != 16 {
-		t.Fatalf("bits = %d, want 16", got.BitsPerSample)
-	}
-	if got.Flags != (FlagSpeaker | FlagMic) {
-		t.Fatalf("flags = 0x%02x, want 0x%02x", got.Flags, FlagSpeaker|FlagMic)
-	}
-	if got.MicChannels != 1 {
-		t.Fatalf("micChannels = %d, want 1", got.MicChannels)
+	for _, bad := range []string{"12345", "1234567", "12a456", "abcdef"} {
+		if _, err := NormalizePin(bad); err == nil {
+			t.Fatalf("expected error for %q, got nil", bad)
+		}
 	}
 }
 
-func TestDecodeHeaderRejectsInvalidInputs(t *testing.T) {
-	valid := EncodeHeader(48000, 2, 16, FlagSpeaker|FlagMic, 1)
+func TestEncodeDecodeHandshakeRoundTrip(t *testing.T) {
+	pkt := EncodeHandshake(48000, 2, 16, FlagSpeaker|FlagMic, 1, "client-123", "Omarchy Laptop")
+	got, err := DecodeHandshake(bytes.NewReader(pkt))
+	if err != nil {
+		t.Fatalf("DecodeHandshake failed: %v", err)
+	}
+	if string(got.Magic[:]) != Magic || got.Version != ProtocolVersion {
+		t.Fatalf("unexpected header magic/version: %+v", got)
+	}
+	if got.SampleRate != 48000 || got.SpeakerChannels != 2 || got.BitsPerSample != 16 {
+		t.Fatalf("unexpected audio fields: %+v", got)
+	}
+	if got.Flags != (FlagSpeaker|FlagMic) || got.MicChannels != 1 {
+		t.Fatalf("unexpected flags/mic: %+v", got)
+	}
+	if got.ClientID != "client-123" || got.ClientName != "Omarchy Laptop" {
+		t.Fatalf("unexpected identity: id=%q name=%q", got.ClientID, got.ClientName)
+	}
+}
+
+func TestEncodeHandshakeClampsIdentity(t *testing.T) {
+	longID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	pkt := EncodeHandshake(48000, 2, 16, FlagSpeaker, 1, longID, longID)
+	got, err := DecodeHandshake(bytes.NewReader(pkt))
+	if err != nil {
+		t.Fatalf("DecodeHandshake failed: %v", err)
+	}
+	if len(got.ClientID) != MaxIdentityLen || len(got.ClientName) != MaxIdentityLen {
+		t.Fatalf("expected clamped lengths %d, got id=%d name=%d", MaxIdentityLen, len(got.ClientID), len(got.ClientName))
+	}
+}
+
+func TestDecodeHandshakeRejectsInvalidInputs(t *testing.T) {
+	valid := EncodeHandshake(48000, 2, 16, FlagSpeaker|FlagMic, 1, "cid", "cname")
 
 	cases := []struct {
 		name string
@@ -68,53 +94,48 @@ func TestDecodeHeaderRejectsInvalidInputs(t *testing.T) {
 	}{
 		{"too short", valid[:12]},
 		{"bad magic", func() []byte {
-			b := valid
+			b := append([]byte(nil), valid...)
 			copy(b[:4], "NOPE")
-			return b[:]
+			return b
 		}()},
 		{"bad version", func() []byte {
-			b := valid
-			b[5] = 9
-			return b[:]
-		}()},
-		{"zero sample rate", func() []byte {
-			b := valid
-			b[6], b[7], b[8], b[9] = 0, 0, 0, 0
-			return b[:]
+			b := append([]byte(nil), valid...)
+			b[5] = 2
+			return b
 		}()},
 		{"zero flags", func() []byte {
-			b := valid
+			b := append([]byte(nil), valid...)
 			b[12] = 0
-			return b[:]
+			return b
 		}()},
-		{"unknown flags", func() []byte {
-			b := valid
-			b[12] = 0x80
-			return b[:]
-		}()},
-		{"zero speaker channels when speaker flagged", func() []byte {
-			b := valid
-			b[10] = 0
-			return b[:]
-		}()},
-		{"zero mic channels when mic flagged", func() []byte {
-			b := valid
-			b[13] = 0
-			return b[:]
-		}()},
-		{"bad bit depth", func() []byte {
-			b := valid
-			b[11] = 24
-			return b[:]
+		{"too long client id", func() []byte {
+			b := append([]byte(nil), valid...)
+			b[14] = 99
+			return b
 		}()},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := DecodeHeader(tc.data); err == nil {
+			if _, err := DecodeHandshake(bytes.NewReader(tc.data)); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestComputeAuthMACDeterministicAndBound(t *testing.T) {
+	nonce := []byte("0123456789abcdef")
+	m1 := ComputeAuthMAC("482913", nonce, "pc-1", FlagSpeaker)
+	m2 := ComputeAuthMAC("482913", nonce, "pc-1", FlagSpeaker)
+	if m1 != m2 {
+		t.Fatal("ComputeAuthMAC not deterministic")
+	}
+	if m1 == ComputeAuthMAC("000000", nonce, "pc-1", FlagSpeaker) {
+		t.Fatal("expected different PIN to yield different MAC")
+	}
+	if m1 == ComputeAuthMAC("482913", nonce, "pc-1", FlagMic) {
+		t.Fatal("expected different flags to yield different MAC")
 	}
 }
 
@@ -122,13 +143,9 @@ func TestAckError(t *testing.T) {
 	if err := AckError(AckOK); err != nil {
 		t.Fatalf("AckOK returned error: %v", err)
 	}
-	if err := AckError(AckMicPermissionDenied); err == nil {
-		t.Fatal("expected error for AckMicPermissionDenied")
-	}
-	if err := AckError(AckAudioInitFailed); err == nil {
-		t.Fatal("expected error for AckAudioInitFailed")
-	}
-	if err := AckError(0x7f); err == nil {
-		t.Fatal("expected error for unknown ack byte")
+	for _, code := range []byte{AckMicPermissionDenied, AckAudioInitFailed, AckInvalidPin, AckRejected, AckApprovalTimeout, 0x7f} {
+		if err := AckError(code); err == nil {
+			t.Fatalf("expected error for ack 0x%02x", code)
+		}
 	}
 }

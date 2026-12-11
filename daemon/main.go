@@ -31,8 +31,8 @@ func printUsage() {
 
 Usage:
   auspix connect --usb [serial] [--direction speaker|mic|both] [--port 48210] [--no-wait]
-  auspix connect --wifi <host[:port]> [--direction speaker|mic|both] [--port 48210] [--no-wait]
-  auspix connect --last [--direction speaker|mic|both] [--no-wait]
+  auspix connect --wifi <host[:port]> [--pin 123456] [--direction speaker|mic|both] [--port 48210] [--no-wait]
+  auspix connect --last [--pin 123456] [--direction speaker|mic|both] [--no-wait]
   auspix disconnect
   auspix status [--json]
   auspix scan [--json]
@@ -86,6 +86,7 @@ func cmdConnect(paths Paths, args []string) int {
 	wifiHost := fs.String("wifi", "", "connect over Wi-Fi host[:port]")
 	useLast := fs.Bool("last", false, "reconnect using last saved target")
 	directionFlag := fs.String("direction", "", "audio direction: speaker, mic, or both")
+	pinFlag := fs.String("pin", "", "6-digit Wi-Fi PIN shown on Android")
 	port := fs.Int("port", 0, "TCP port (default 48210)")
 	noWait := fs.Bool("no-wait", false, "return immediately without waiting for connected state")
 	if err := fs.Parse(args); err != nil {
@@ -112,6 +113,12 @@ func cmdConnect(paths Paths, args []string) int {
 	resolvedDirection, _, dirErr := ParseDirection(rawDir)
 	if dirErr != nil {
 		fmt.Fprintln(os.Stderr, dirErr)
+		return 1
+	}
+
+	resolvedPin, pinErr := NormalizePin(*pinFlag)
+	if pinErr != nil {
+		fmt.Fprintln(os.Stderr, pinErr)
 		return 1
 	}
 
@@ -169,7 +176,6 @@ func cmdConnect(paths Paths, args []string) int {
 		return 1
 	}
 
-	// Stop any active daemon cleanly before launching the new session.
 	stopExistingDaemon(paths)
 
 	if err := os.MkdirAll(paths.StateDir, 0o755); err != nil {
@@ -195,6 +201,9 @@ func cmdConnect(paths Paths, args []string) int {
 	}
 	if target != "" {
 		daemonArgs = append(daemonArgs, "--target", target)
+	}
+	if resolvedPin != "" {
+		daemonArgs = append(daemonArgs, "--pin", resolvedPin)
 	}
 
 	_ = WriteState(paths, State{
@@ -222,12 +231,18 @@ func cmdConnect(paths Paths, args []string) int {
 		return 0
 	}
 
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(7 * time.Second)
+	announcedApproval := false
 	for time.Now().Before(deadline) {
 		st := ReadState(paths)
 		if st.Status == StatusConnected && st.PID == childPID {
 			fmt.Printf("Connected (%s, %s) -> %s\n", st.Mode, st.Direction, st.Target)
 			return 0
+		}
+		if st.Status == StatusAwaitingApproval && !announcedApproval {
+			announcedApproval = true
+			fmt.Println("Waiting for approval on Android device...")
+			deadline = time.Now().Add(35 * time.Second)
 		}
 		if st.Status == StatusError {
 			fmt.Fprintln(os.Stderr, st.Error)
@@ -266,8 +281,7 @@ func stopExistingDaemon(paths Paths) {
 	}
 
 	st := ReadState(paths)
-	// Clean up audio only if a session was running or persisted virtual audio modules.
-	if pid > 0 || st.ModuleID != "" || st.MicModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting {
+	if pid > 0 || st.ModuleID != "" || st.MicModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusAwaitingApproval {
 		audio := NewAudioSession()
 		audio.PrevSink = st.PrevSink
 		audio.ModuleID = st.ModuleID
@@ -305,11 +319,14 @@ func cmdStatus(paths Paths, args []string) int {
 		return 0
 	}
 
-	if st.Status == StatusConnected {
+	switch st.Status {
+	case StatusConnected:
 		fmt.Printf("connected (%s, %s): %s\n", st.Mode, st.Direction, firstNonEmpty(st.DeviceName, st.Target))
-	} else if st.Status == StatusError {
+	case StatusAwaitingApproval:
+		fmt.Printf("awaiting approval on %s\n", firstNonEmpty(st.DeviceName, st.Target))
+	case StatusError:
 		fmt.Printf("error: %s\n", st.Error)
-	} else {
+	default:
 		fmt.Println(st.Status)
 	}
 	return 0
@@ -449,11 +466,12 @@ func cmdInternalDaemon(paths Paths, args []string) int {
 	direction := fs.String("direction", DirectionSpeaker, "speaker, mic, or both")
 	serial := fs.String("serial", "", "adb serial")
 	target := fs.String("target", "", "wifi host")
+	pin := fs.String("pin", "", "6-digit PIN")
 	port := fs.Int("port", DefaultPort, "tcp port")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	return RunDaemon(paths, *mode, *target, *serial, *direction, *port)
+	return RunDaemon(paths, *mode, *target, *serial, *direction, *pin, *port)
 }
 
 func firstNonEmpty(values ...string) string {

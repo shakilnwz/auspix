@@ -2,10 +2,12 @@
   "app.name": "Auspix",
   "tooltip.disconnected": "Auspix: Disconnected",
   "tooltip.connecting": "Auspix: Connecting to %1…",
+  "tooltip.awaitingApproval": "Auspix: Approve connection on %1…",
   "tooltip.connected": "Auspix: %1 · %2 (%3)",
   "tooltip.error": "Auspix error: %1",
   "status.disconnected": "Disconnected",
   "status.connecting": "Connecting…",
+  "status.awaitingApproval": "Approve on phone…",
   "status.connected": "Streaming",
   "status.error": "Error",
   "mode.usb": "USB",
@@ -25,10 +27,13 @@
   "usb.unauthorized": "Allow USB debugging on your phone",
   "usb.offline": "Device offline",
   "wifi.placeholder": "192.168.0.105",
-  "wifi.hint": "Open Auspix on your phone, tap Start Auspix, and enter its IP address.",
+  "wifi.pinPlaceholder": "6-digit PIN",
+  "wifi.pinSaved": "PIN saved",
+  "wifi.hint": "Open Auspix on your phone, tap Start Auspix, enter the 6-digit PIN, and tap Allow on the phone.",
   "format.speaker": "%1 kHz · Speaker",
   "format.mic": "%1 kHz · Mic",
   "format.both": "%1 kHz · Speaker + Mic",
   "notice.apkInstalled": "Android app installed",
-  "error.invalidHost": "Enter a valid phone IP address (e.g. 192.168.0.105)"
+  "error.invalidHost": "Enter a valid phone IP address (e.g. 192.168.0.105)",
+  "error.invalidPin": "Enter the 6-digit PIN shown on your phone"
 }

@@ -28,6 +28,8 @@ Panel {
 
   readonly property bool isConnected: auspixState.status === "connected"
   readonly property bool isConnecting: auspixState.status === "connecting"
+  readonly property bool isAwaitingApproval: auspixState.status === "awaiting_approval"
+  readonly property bool isSessionActive: isConnected || isConnecting || isAwaitingApproval
   readonly property bool hasError: auspixState.status === "error" || localError !== ""
   readonly property string activeErrorText: localError !== "" ? localError : (auspixState.error || "")
   readonly property string firstReadyUsbSerial: {
@@ -66,16 +68,23 @@ Panel {
     }
   }
 
+  function hasSavedPinForHost(rawTarget) {
+    var h = Model.extractHost(rawTarget)
+    return !!(h && scanData.savedPins && scanData.savedPins[h])
+  }
+
   onScanDataChanged: syncWifiDraft()
 
   function statusSummaryText() {
     if (isConnected) return strings.t("status.connected")
+    if (isAwaitingApproval) return strings.t("status.awaitingApproval")
     if (isConnecting) return strings.t("status.connecting")
     if (hasError) return strings.t("status.error")
     return strings.t("status.disconnected")
   }
 
   function formatSpecText() {
+    if (isAwaitingApproval) return strings.t("status.awaitingApproval")
     var khz = Commons.I18n.formatNumber(Math.round((auspixState.sampleRate || 48000) / 1000))
     if (auspixState.direction === "mic") return strings.t("format.mic").arg(khz)
     if (auspixState.direction === "both") return strings.t("format.both").arg(khz)
@@ -84,7 +93,7 @@ Panel {
 
   function quickToggle() {
     if (!hostWidget) return
-    if (isConnected || isConnecting) {
+    if (isSessionActive) {
       hostWidget.disconnectAudio()
       return
     }
@@ -93,17 +102,19 @@ Panel {
       return
     }
     var field = panel.loadedContent ? panel.loadedContent.wifiInput : null
+    var pinField = panel.loadedContent ? panel.loadedContent.pinInput : null
     var draft = field ? field.text.trim() : ""
+    var pinDraft = pinField ? pinField.text : ""
     if (draft !== "") {
-      hostWidget.connectWifi(draft)
+      hostWidget.connectWifi(draft, pinDraft)
       return
     }
     if (scanData.wifi && scanData.wifi.length > 0) {
-      hostWidget.connectWifi(scanData.wifi[0].host + ":" + scanData.wifi[0].port)
+      hostWidget.connectWifi(scanData.wifi[0].host + ":" + scanData.wifi[0].port, pinDraft)
       return
     }
     if (scanData.lastWifiHost) {
-      hostWidget.connectWifi(scanData.lastWifiHost)
+      hostWidget.connectWifi(scanData.lastWifiHost, pinDraft)
       return
     }
     if (field) field.forceActiveFocus()
@@ -116,17 +127,18 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent ? panel.loadedContent.keyCatcherItem : null
-    contentWidth: panel.fittedContentWidth(Style.space(340))
+    contentWidth: panel.fittedContentWidth(Style.space(360))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: Component {
       PanelKeyCatcher {
         id: keyCatcher
         implicitHeight: contentColumn.implicitHeight
-        blocked: wifiField.activeFocus
+        blocked: wifiField.activeFocus || pinField.activeFocus
 
         property alias keyCatcherItem: keyCatcher
         property alias wifiInput: wifiField
+        property alias pinInput: pinField
 
         Component.onCompleted: root.syncWifiDraft()
 
@@ -164,7 +176,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: root.statusSummaryText()
-                color: root.hasError ? root.urgent : (root.isConnected ? root.accent : root.dim)
+                color: root.hasError ? root.urgent : ((root.isConnected || root.isAwaitingApproval) ? root.accent : root.dim)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -189,8 +201,8 @@ Panel {
 
               ToggleSwitch {
                 anchors.verticalCenter: parent.verticalCenter
-                checked: root.isConnected || root.isConnecting
-                busy: root.actionBusy || root.isConnecting
+                checked: root.isSessionActive
+                busy: root.actionBusy || root.isConnecting || root.isAwaitingApproval
                 foreground: root.foreground
                 accent: root.accent
                 onToggled: root.quickToggle()
@@ -198,15 +210,15 @@ Panel {
             }
           }
 
-          // Active stream / error / notice card.
+          // Active stream / approval / error / notice card.
           BorderSurface {
             id: statusCard
             width: parent.width
-            visible: root.isConnected || root.isConnecting || root.hasError || root.localNotice !== ""
+            visible: root.isSessionActive || root.hasError || root.localNotice !== ""
             padding: Style.space(10)
             radius: Style.cornerRadius
             color: Style.normalFillFor(root.foreground, root.accent)
-            borderSpec: Border.controlSpec(root.isConnected ? "selected" : "normal", root.foreground, root.accent)
+            borderSpec: Border.controlSpec((root.isConnected || root.isAwaitingApproval) ? "selected" : "normal", root.foreground, root.accent)
             implicitHeight: statusCardCol.implicitHeight + contentTopInset + contentBottomInset
 
             Column {
@@ -219,7 +231,7 @@ Panel {
               Item {
                 width: parent.width
                 height: Math.max(activeMeta.implicitHeight, disconnectBtn.visible ? disconnectBtn.implicitHeight : 0)
-                visible: root.isConnected || root.isConnecting
+                visible: root.isSessionActive
 
                 Row {
                   id: activeMeta
@@ -235,7 +247,7 @@ Panel {
                     text: root.auspixState.direction === "mic"
                       ? "\u{F036C}"
                       : (root.auspixState.mode === "wifi" ? "\u{F0815}" : "\u{F0553}")
-                    color: root.isConnected ? root.accent : root.foreground
+                    color: (root.isConnected || root.isAwaitingApproval) ? root.accent : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.icon
                   }
@@ -260,7 +272,7 @@ Panel {
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
                       text: root.formatSpecText()
-                      color: root.dim
+                      color: root.isAwaitingApproval ? root.accent : root.dim
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -271,10 +283,10 @@ Panel {
                   id: disconnectBtn
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  visible: root.isConnected || root.isConnecting
+                  visible: root.isSessionActive
                   text: strings.t("action.disconnect")
                   bordered: true
-                  enabled: !root.actionBusy
+                  enabled: !root.actionBusy || root.isAwaitingApproval
                   foreground: root.foreground
                   accent: root.accent
                   fontFamily: root.fontFamily
@@ -512,7 +524,10 @@ Panel {
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
-                onClicked: if (root.hostWidget) root.hostWidget.connectWifi(modelData.host + ":" + modelData.port)
+                onClicked: {
+                  wifiField.text = modelData.host
+                  if (root.hostWidget) root.hostWidget.connectWifi(modelData.host + ":" + modelData.port, pinField.text)
+                }
               }
             }
           }
@@ -523,16 +538,29 @@ Panel {
 
             TextField {
               id: wifiField
-              width: parent.width - wifiManualBtn.width - parent.spacing
+              width: Math.round((parent.width - wifiManualBtn.width - parent.spacing * 2) * 0.56)
               placeholderText: strings.t("wifi.placeholder")
               foreground: root.foreground
               accent: root.accent
               onAccepted: {
-                if (root.hostWidget) root.hostWidget.connectWifi(wifiField.text)
+                if (root.hostWidget) root.hostWidget.connectWifi(wifiField.text, pinField.text)
               }
-              Keys.onEscapePressed: {
-                keyCatcher.forceActiveFocus()
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+            }
+
+            TextField {
+              id: pinField
+              width: parent.width - wifiField.width - wifiManualBtn.width - parent.spacing * 2
+              placeholderText: root.hasSavedPinForHost(wifiField.text)
+                ? strings.t("wifi.pinSaved")
+                : strings.t("wifi.pinPlaceholder")
+              maximumLength: 8
+              foreground: root.foreground
+              accent: root.accent
+              onAccepted: {
+                if (root.hostWidget) root.hostWidget.connectWifi(wifiField.text, pinField.text)
               }
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
             }
 
             Button {
@@ -545,7 +573,7 @@ Panel {
               accent: root.accent
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
-              onClicked: if (root.hostWidget) root.hostWidget.connectWifi(wifiField.text)
+              onClicked: if (root.hostWidget) root.hostWidget.connectWifi(wifiField.text, pinField.text)
             }
           }
 

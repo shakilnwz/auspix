@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +15,11 @@ import (
 )
 
 const (
-	StatusDisconnected = "disconnected"
-	StatusConnecting   = "connecting"
-	StatusConnected    = "connected"
-	StatusError        = "error"
+	StatusDisconnected     = "disconnected"
+	StatusConnecting       = "connecting"
+	StatusAwaitingApproval = "awaiting_approval"
+	StatusConnected        = "connected"
+	StatusError            = "error"
 )
 
 // Paths holds resolved XDG state and config locations for Auspix.
@@ -47,13 +50,16 @@ type State struct {
 	UpdatedAt   string `json:"updatedAt"`
 }
 
-// Config remembers the user's last connection preferences across sessions.
+// Config remembers the user's last connection preferences, client identity, and saved Wi-Fi PINs.
 type Config struct {
-	LastMode      string `json:"lastMode"`
-	LastDirection string `json:"lastDirection"`
-	LastWifiHost  string `json:"lastWifiHost"`
-	LastPort      int    `json:"lastPort"`
-	LastUSBSerial string `json:"lastUsbSerial"`
+	LastMode      string            `json:"lastMode"`
+	LastDirection string            `json:"lastDirection"`
+	LastWifiHost  string            `json:"lastWifiHost"`
+	LastPort      int               `json:"lastPort"`
+	LastUSBSerial string            `json:"lastUsbSerial"`
+	ClientID      string            `json:"clientId"`
+	ClientName    string            `json:"clientName"`
+	SavedPins     map[string]string `json:"savedPins"`
 }
 
 // ResolvePaths computes XDG-compliant state and config paths.
@@ -96,6 +102,7 @@ func defaultConfig() Config {
 	return Config{
 		LastDirection: DirectionSpeaker,
 		LastPort:      DefaultPort,
+		SavedPins:     make(map[string]string),
 	}
 }
 
@@ -219,7 +226,7 @@ func RemovePID(paths Paths) {
 // ReadLiveState reads state.json and reconciles stale active states if the daemon PID died.
 func ReadLiveState(paths Paths) State {
 	st := ReadState(paths)
-	if st.Status == StatusConnected || st.Status == StatusConnecting {
+	if st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusAwaitingApproval {
 		pid := st.PID
 		if pid <= 0 {
 			pid = ReadPID(paths)
@@ -261,6 +268,9 @@ func ReadConfig(paths Paths) Config {
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
 	}
+	if cfg.SavedPins == nil {
+		cfg.SavedPins = make(map[string]string)
+	}
 	return cfg
 }
 
@@ -274,12 +284,50 @@ func WriteConfig(paths Paths, cfg Config) error {
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
 	}
+	if cfg.SavedPins == nil {
+		cfg.SavedPins = make(map[string]string)
+	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	return WriteFileAtomic(paths.ConfigFile, b, 0o644)
+	// Use 0600 because config.json holds saved per-device Wi-Fi PINs.
+	return WriteFileAtomic(paths.ConfigFile, b, 0o600)
+}
+
+// EnsureClientIdentity returns config with a persistent random ClientID and hostname ClientName.
+func EnsureClientIdentity(paths Paths) Config {
+	cfg := ReadConfig(paths)
+	changed := false
+
+	if strings.TrimSpace(cfg.ClientID) == "" {
+		var buf [16]byte
+		if _, err := rand.Read(buf[:]); err == nil {
+			cfg.ClientID = hex.EncodeToString(buf[:])
+		} else {
+			cfg.ClientID = fmt.Sprintf("auspix-%d", time.Now().UnixNano())
+		}
+		changed = true
+	}
+	if strings.TrimSpace(cfg.ClientName) == "" {
+		host, err := os.Hostname()
+		host = strings.TrimSpace(host)
+		if err != nil || host == "" {
+			host = "Omarchy PC"
+		}
+		cfg.ClientName = string(ClampUTF8Bytes(host, MaxIdentityLen))
+		changed = true
+	}
+	if cfg.SavedPins == nil {
+		cfg.SavedPins = make(map[string]string)
+		changed = true
+	}
+
+	if changed {
+		_ = WriteConfig(paths, cfg)
+	}
+	return cfg
 }
 
 func isNoSuchFile(err error) bool {

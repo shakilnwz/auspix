@@ -3,5 +3,6 @@
     <string name="app_name">Auspix</string>
     <string name="subtitle">Android Speaker for Omarchy</string>
     <string name="notification_channel_name">Auspix Speaker</string>
+    <string name="approval_channel_name">Connection Approvals</string>
     <string name="stop_action">Stop</string>
 </resources>

@@ -2,6 +2,7 @@ package dev.auspix.speaker
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -25,14 +26,25 @@ class MainActivity : Activity() {
         const val REQ_MIC_ONLY = 1002
     }
 
+    private lateinit var pairingStore: PairingStore
+
+    private lateinit var approvalCard: LinearLayout
+    private lateinit var approvalBodyText: TextView
+    private lateinit var approveButton: Button
+    private lateinit var denyButton: Button
+
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var addressText: TextView
+    private lateinit var pinText: TextView
+    private lateinit var trustedText: TextView
+    private lateinit var forgetTrustedButton: Button
     private lateinit var formatText: TextView
     private lateinit var micPermText: TextView
     private lateinit var grantMicButton: Button
     private lateinit var toggleButton: Button
 
+    private var activePendingRequestId: String? = null
     private var accentColor: Int = Color.parseColor("#FFD60A")
     private var textColor: Int = Color.WHITE
     private var dimColor: Int = Color.parseColor("#9BA3B0")
@@ -44,8 +56,13 @@ class MainActivity : Activity() {
         renderState(st)
     }
 
+    private val approvalListener: (PendingApproval?) -> Unit = { pending ->
+        renderPendingApproval(pending)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pairingStore = PairingStore(this)
 
         val nightFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         darkMode = nightFlags != Configuration.UI_MODE_NIGHT_NO
@@ -65,7 +82,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(48), dp(24), dp(32))
+            setPadding(dp(24), dp(40), dp(24), dp(32))
         }
 
         val title = TextView(this).apply {
@@ -87,7 +104,82 @@ class MainActivity : Activity() {
         root.addView(subtitle, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4); bottomMargin = dp(24) })
+        ).apply { topMargin = dp(4); bottomMargin = dp(20) })
+
+        // Pending PC connection approval card (hidden until a new PC requests access).
+        approvalCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(2), accentColor)
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+
+        val approvalTitle = TextView(this).apply {
+            text = "Allow PC to connect?"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+        }
+        approvalCard.addView(approvalTitle)
+
+        approvalBodyText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(dimColor)
+        }
+        approvalCard.addView(approvalBodyText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6); bottomMargin = dp(14) })
+
+        val approvalActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        denyButton = Button(this).apply {
+            text = "Deny"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1), cardBorderColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(textColor)
+            setOnClickListener { respondApproval(false) }
+        }
+        approvalActions.addView(denyButton, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ).apply { marginEnd = dp(8) })
+
+        approveButton = Button(this).apply {
+            text = "Allow"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(accentColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(if (darkMode) Color.parseColor("#121418") else Color.WHITE)
+            setOnClickListener { respondApproval(true) }
+        }
+        approvalActions.addView(approveButton, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        approvalCard.addView(approvalActions)
+        root.addView(approvalCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) })
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -131,7 +223,7 @@ class MainActivity : Activity() {
         ).apply { topMargin = dp(18) })
 
         addressText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
             typeface = Typeface.MONOSPACE
             setTextColor(textColor)
             setTextIsSelectable(true)
@@ -140,6 +232,98 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
+
+        val pinLabel = TextView(this).apply {
+            text = "Wi-Fi PIN"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        card.addView(pinLabel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) })
+
+        val pinRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        pinText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(accentColor)
+            setTextIsSelectable(true)
+        }
+        pinRow.addView(pinText, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        val rotatePinButton = Button(this).apply {
+            text = "New PIN"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1), cardBorderColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(textColor)
+            setOnClickListener {
+                pairingStore.rotatePin()
+                refreshSecurityInfo()
+            }
+        }
+        pinRow.addView(rotatePinButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        card.addView(pinRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+
+        val trustedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        trustedText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        trustedRow.addView(trustedText, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        forgetTrustedButton = Button(this).apply {
+            text = "Forget"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1), cardBorderColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(textColor)
+            setOnClickListener {
+                pairingStore.clearTrustedClients()
+                refreshSecurityInfo()
+            }
+        }
+        trustedRow.addView(forgetTrustedButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        card.addView(trustedRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) })
 
         formatText = TextView(this).apply {
             text = "48 kHz · Speaker / Mic · 16-bit PCM"
@@ -189,7 +373,7 @@ class MainActivity : Activity() {
         card.addView(micRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
+        ).apply { topMargin = dp(10) })
 
         root.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -209,7 +393,7 @@ class MainActivity : Activity() {
         ).apply { bottomMargin = dp(20) })
 
         val hint = TextView(this).apply {
-            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Tap Start Auspix, then pick Speaker, Mic, or Both from the Omarchy bar."
+            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Enter the 6-digit PIN on your PC and tap Allow for new PCs."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(dimColor)
         }
@@ -222,6 +406,7 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         refreshAddress()
+        refreshSecurityInfo()
         refreshMicStatus()
         handleAutoStart(intent)
     }
@@ -235,13 +420,52 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         refreshAddress()
+        refreshSecurityInfo()
         refreshMicStatus()
         SpeakerService.addListener(stateListener)
+        SpeakerService.addApprovalListener(approvalListener)
     }
 
     override fun onStop() {
         SpeakerService.removeListener(stateListener)
+        SpeakerService.removeApprovalListener(approvalListener)
         super.onStop()
+    }
+
+    private fun respondApproval(allow: Boolean) {
+        val reqId = activePendingRequestId ?: return
+        SpeakerService.resolveApproval(reqId, allow)
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.cancel(102)
+        } catch (_: Exception) {
+        }
+        refreshSecurityInfo()
+    }
+
+    private fun renderPendingApproval(pending: PendingApproval?) {
+        if (pending == null) {
+            activePendingRequestId = null
+            approvalCard.visibility = View.GONE
+            refreshSecurityInfo()
+            return
+        }
+        activePendingRequestId = pending.requestId
+        val route = when {
+            pending.speakerEnabled && pending.micEnabled -> "Speaker + Mic"
+            pending.micEnabled -> "Mic"
+            else -> "Speaker"
+        }
+        approvalBodyText.text = "${pending.clientName} (${pending.remoteIp}) · $route"
+        approvalCard.visibility = View.VISIBLE
+    }
+
+    private fun refreshSecurityInfo() {
+        val pin = pairingStore.getOrCreatePin()
+        pinText.text = "${pin.substring(0, 3)} ${pin.substring(3, 6)}"
+        val count = pairingStore.trustedCount()
+        trustedText.text = if (count == 0) "Trusted PCs: None" else "Trusted PCs: $count"
+        forgetTrustedButton.visibility = if (count > 0) View.VISIBLE else View.GONE
     }
 
     private fun hasMicPermission(): Boolean {
@@ -310,10 +534,8 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshMicStatus()
         if (requestCode == REQ_RUNTIME_PERMISSIONS) {
-            // Start even if optional permissions were denied; speaker still works.
             startSpeakerService()
         } else if (requestCode == REQ_MIC_ONLY && SpeakerService.currentState !is SpeakerState.Stopped && hasMicPermission()) {
-            // Refresh running service foreground type to include microphone.
             startSpeakerService()
         }
     }
@@ -327,6 +549,7 @@ class MainActivity : Activity() {
 
     private fun renderState(state: SpeakerState) {
         refreshAddress()
+        refreshSecurityInfo()
         refreshMicStatus()
         val dotColor: Int
         val btnBg: Int

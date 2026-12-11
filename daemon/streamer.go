@@ -24,6 +24,18 @@ const (
 	maxQueueDepth = 6
 )
 
+// HandshakeConfig specifies the client identity and optional PIN for authenticating with Android.
+type HandshakeConfig struct {
+	SampleRate      uint32
+	SpeakerChannels uint8
+	BitsPerSample   uint8
+	Flags           uint8
+	MicChannels     uint8
+	ClientID        string
+	ClientName      string
+	Pin             string
+}
+
 // ValidateWifiTarget parses a host or host:port string and validates host and port bounds.
 func ValidateWifiTarget(raw string, defaultPort int) (host string, port int, err error) {
 	trimmed := strings.TrimSpace(raw)
@@ -90,8 +102,90 @@ func enqueueDropOldest(q chan []byte, frame []byte) {
 	}
 }
 
-// StreamAudio performs the Auspix v2 handshake and streams speaker and/or microphone PCM over conn.
-func StreamAudio(
+// PerformHandshake completes the Auspix v3 challenge-response and optional Allow/Deny wait.
+func PerformHandshake(ctx context.Context, conn net.Conn, hc HandshakeConfig, onPending func()) error {
+	if tcpConn, ok := conn.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+	}
+
+	doneWatch := make(chan struct{})
+	defer close(doneWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-doneWatch:
+		}
+	}()
+
+	preamble := EncodeHandshake(
+		hc.SampleRate,
+		hc.SpeakerChannels,
+		hc.BitsPerSample,
+		hc.Flags,
+		hc.MicChannels,
+		hc.ClientID,
+		hc.ClientName,
+	)
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(preamble); err != nil {
+		return fmt.Errorf("write handshake: %w", err)
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
+
+	var challenge [1 + NonceSize]byte
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(conn, challenge[:]); err != nil {
+		return fmt.Errorf("read auth challenge: %w", err)
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	authMode := challenge[0]
+	nonce := challenge[1:]
+
+	var response [AuthMACSize]byte
+	switch authMode {
+	case AuthNone:
+		// USB loopback bypasses PIN; send zeroed 32-byte response.
+	case AuthPinRequired:
+		if hc.Pin == "" {
+			return errors.New("PIN required — enter the 6-digit PIN shown in Auspix on your phone")
+		}
+		response = ComputeAuthMAC(hc.Pin, nonce, hc.ClientID, hc.Flags)
+	default:
+		return fmt.Errorf("unsupported auth mode: 0x%02x", authMode)
+	}
+
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(response[:]); err != nil {
+		return fmt.Errorf("write auth response: %w", err)
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
+
+	ackDeadline := 5 * time.Second
+	for {
+		var ackBuf [1]byte
+		_ = conn.SetReadDeadline(time.Now().Add(ackDeadline))
+		if _, err := io.ReadFull(conn, ackBuf[:]); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("read handshake ack: %w", err)
+		}
+		if ackBuf[0] == AckApprovalPending {
+			if onPending != nil {
+				onPending()
+			}
+			ackDeadline = 35 * time.Second
+			continue
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+		return AckError(ackBuf[0])
+	}
+}
+
+// StreamPCMStreams runs speaker and/or microphone PCM streaming on an authenticated connection.
+func StreamPCMStreams(
 	ctx context.Context,
 	conn net.Conn,
 	speakerReader io.Reader,
@@ -99,27 +193,6 @@ func StreamAudio(
 	sampleRate uint32,
 	speakerChannels, bits, flags, micChannels uint8,
 ) error {
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		_ = tcpConn.SetNoDelay(true)
-	}
-
-	hdr := EncodeHeader(sampleRate, speakerChannels, bits, flags, micChannels)
-	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	if _, err := conn.Write(hdr[:]); err != nil {
-		return fmt.Errorf("write header: %w", err)
-	}
-	_ = conn.SetWriteDeadline(time.Time{})
-
-	var ackBuf [1]byte
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := io.ReadFull(conn, ackBuf[:]); err != nil {
-		return fmt.Errorf("read handshake ack: %w", err)
-	}
-	_ = conn.SetReadDeadline(time.Time{})
-	if err := AckError(ackBuf[0]); err != nil {
-		return err
-	}
-
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -145,7 +218,6 @@ func StreamAudio(
 		spkQueue := make(chan []byte, maxQueueDepth)
 		frameAlign := int(speakerChannels) * int(bits/8)
 
-		// Speaker reader -> bounded drop-oldest queue.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -173,7 +245,6 @@ func StreamAudio(
 			}
 		}()
 
-		// Speaker queue -> TCP socket.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -207,7 +278,6 @@ func StreamAudio(
 			micAlign = 2
 		}
 
-		// TCP socket -> bounded drop-oldest queue (preserving sample alignment across partial reads).
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -242,7 +312,6 @@ func StreamAudio(
 			}
 		}()
 
-		// Mic queue -> PipeWire playback writer.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -334,7 +403,6 @@ func dialUSBWithAutoLaunch(ctx context.Context, serial string, port int) (net.Co
 		return conn, nil
 	}
 
-	// App may not be running or listening yet; try launching it once and wait briefly.
 	if launchErr := ADBLaunchApp(ctx, serial); launchErr == nil {
 		for i := 0; i < 6; i++ {
 			select {
@@ -353,8 +421,8 @@ func dialUSBWithAutoLaunch(ctx context.Context, serial string, port int) (net.Co
 	return nil, fmt.Errorf("could not reach Auspix on Android (%v) — open Auspix on the phone and tap Start", err)
 }
 
-// RunDaemon executes the foreground audio-capture/playback and TCP-streaming loop until cancelled or disconnected.
-func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int) int {
+// RunDaemon authenticates with Android first, then starts PipeWire audio capture/playback until stopped.
+func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, port int) int {
 	if port <= 0 || port > 65535 {
 		port = DefaultPort
 	}
@@ -365,6 +433,13 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 	}
 	speakerOn := flags&FlagSpeaker != 0
 	micOn := flags&FlagMic != 0
+
+	cfg := EnsureClientIdentity(paths)
+	pin, pinErr := NormalizePin(rawPin)
+	if pinErr != nil {
+		writeErrorState(paths, mode, firstNonEmpty(wifiTarget, serial), normDir, pinErr)
+		return 1
+	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
@@ -390,6 +465,7 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 	var (
 		conn       net.Conn
 		usbSerial  string
+		wifiHost   string
 		deviceName string
 		targetStr  string
 		err        error
@@ -422,14 +498,16 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 			return 1
 		}
 	case "wifi":
-		var host string
-		host, port, err = ValidateWifiTarget(wifiTarget, port)
+		wifiHost, port, err = ValidateWifiTarget(wifiTarget, port)
 		if err != nil {
 			writeErrorState(paths, mode, wifiTarget, normDir, err)
 			return 1
 		}
-		targetStr = net.JoinHostPort(host, strconv.Itoa(port))
-		deviceName = host
+		if pin == "" {
+			pin = cfg.SavedPins[wifiHost]
+		}
+		targetStr = net.JoinHostPort(wifiHost, strconv.Itoa(port))
+		deviceName = wifiHost
 		st.Target = targetStr
 		st.DeviceName = deviceName
 		_ = WriteState(paths, st)
@@ -445,6 +523,38 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 		return 1
 	}
 	defer conn.Close()
+
+	// Authenticate and obtain on-phone approval BEFORE switching PipeWire audio sinks/sources.
+	hc := HandshakeConfig{
+		SampleRate:      SampleRate,
+		SpeakerChannels: Channels,
+		BitsPerSample:   BitsPerSample,
+		Flags:           flags,
+		MicChannels:     MicChannels,
+		ClientID:        cfg.ClientID,
+		ClientName:      cfg.ClientName,
+		Pin:             pin,
+	}
+	hsErr := PerformHandshake(ctx, conn, hc, func() {
+		st.Status = StatusAwaitingApproval
+		_ = WriteState(paths, st)
+	})
+	if hsErr != nil {
+		if ctx.Err() != nil {
+			writeDisconnectedState(paths)
+			return 0
+		}
+		// Forget stale saved PIN if the phone rejected it after a PIN rotation.
+		if mode == "wifi" && wifiHost != "" && strings.Contains(hsErr.Error(), "invalid PIN") {
+			latest := ReadConfig(paths)
+			if _, ok := latest.SavedPins[wifiHost]; ok {
+				delete(latest.SavedPins, wifiHost)
+				_ = WriteConfig(paths, latest)
+			}
+		}
+		writeErrorState(paths, mode, targetStr, normDir, hsErr)
+		return 1
+	}
 
 	audio := NewAudioSession()
 	if err := audio.Start(ctx, speakerOn, micOn); err != nil {
@@ -512,15 +622,17 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 		}
 	}
 
-	// Persist config for `--last` / quick toggle.
-	cfg := ReadConfig(paths)
+	// Persist config for `--last`, quick toggle, and per-host PIN reuse.
+	cfg = ReadConfig(paths)
 	cfg.LastMode = mode
 	cfg.LastDirection = normDir
 	cfg.LastPort = port
 	if mode == "wifi" {
-		hostOnly, _, _ := net.SplitHostPort(targetStr)
-		if hostOnly != "" {
-			cfg.LastWifiHost = hostOnly
+		if wifiHost != "" {
+			cfg.LastWifiHost = wifiHost
+			if pin != "" {
+				cfg.SavedPins[wifiHost] = pin
+			}
 		}
 	} else if mode == "usb" {
 		cfg.LastUSBSerial = usbSerial
@@ -535,7 +647,7 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 	st.MicModuleID = audio.MicModuleID
 	_ = WriteState(paths, st)
 
-	streamErr := StreamAudio(ctx, conn, spkStdout, micStdin, SampleRate, Channels, BitsPerSample, flags, MicChannels)
+	streamErr := StreamPCMStreams(ctx, conn, spkStdout, micStdin, SampleRate, Channels, BitsPerSample, flags, MicChannels)
 
 	if spkStdout != nil {
 		_ = spkStdout.Close()
@@ -556,14 +668,8 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction string, port int
 		usbSerial = ""
 	}
 
-	// Handshake failures (like missing Android mic permission) happen before streaming starts;
-	// surface them as StatusError so the user sees why the connection closed.
 	if streamErr != nil && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "stream ended: %v\n", streamErr)
-		if strings.Contains(streamErr.Error(), "handshake") || strings.Contains(streamErr.Error(), "microphone permission") || strings.Contains(streamErr.Error(), "initialize audio") {
-			writeErrorState(paths, mode, targetStr, normDir, streamErr)
-			return 1
-		}
 	}
 	writeDisconnectedState(paths)
 	return 0

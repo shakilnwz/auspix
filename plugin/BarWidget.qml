@@ -47,6 +47,8 @@ BarWidget {
 
   readonly property bool isConnected: auspixState.status === "connected"
   readonly property bool isConnecting: auspixState.status === "connecting"
+  readonly property bool isAwaitingApproval: auspixState.status === "awaiting_approval"
+  readonly property bool isSessionActive: isConnected || isConnecting || isAwaitingApproval
   readonly property bool hasError: auspixState.status === "error" || localError !== ""
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
@@ -69,7 +71,7 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: {
         root.scanData = Model.parseScan(text)
-        if (!root.isConnected && !root.isConnecting) {
+        if (!root.isSessionActive) {
           root.selectedDirection = root.scanData.lastDirection
         }
         root.syncPanel()
@@ -141,14 +143,25 @@ BarWidget {
     runAuspix("connect", args)
   }
 
-  function connectWifi(rawTarget) {
+  function connectWifi(rawTarget, rawPin) {
     var v = Model.validateWifiHost(rawTarget)
     if (!v.valid) {
       root.localError = strings.t("error.invalidHost")
       syncPanel()
       return false
     }
-    runAuspix("connect", ["connect", "--wifi", v.target, "--direction", root.selectedDirection])
+    var p = Model.validatePin(rawPin)
+    if (!p.valid) {
+      root.localError = strings.t("error.invalidPin")
+      syncPanel()
+      return false
+    }
+    var args = ["connect", "--wifi", v.target, "--direction", root.selectedDirection]
+    if (p.pin !== "") {
+      args.push("--pin")
+      args.push(p.pin)
+    }
+    runAuspix("connect", args)
     return true
   }
 
@@ -156,9 +169,9 @@ BarWidget {
     var nextDir = Model.normalizeDirection(dir)
     if (root.selectedDirection === nextDir && !root.isConnected) return
     root.selectedDirection = nextDir
-    if (root.isConnected || root.isConnecting) {
+    if (root.isSessionActive) {
       if (root.auspixState.mode === "wifi" && root.auspixState.target !== "") {
-        connectWifi(root.auspixState.target)
+        connectWifi(root.auspixState.target, "")
         return
       }
       if (root.auspixState.mode === "usb") {
@@ -226,7 +239,7 @@ BarWidget {
   }
 
   function barIconGlyph() {
-    if (root.isConnected) {
+    if (root.isConnected || root.isAwaitingApproval) {
       return root.auspixState.direction === "mic" ? "\u{F036C}" : "\u{F101E}"
     }
     return "\u{F0952}"
@@ -238,6 +251,9 @@ BarWidget {
     var modeLabel = st.mode === "wifi" ? strings.t("mode.wifi") : strings.t("mode.usb")
     if (st.status === "connected") {
       return strings.t("tooltip.connected").arg(routeLabel(st.direction)).arg(label || modeLabel).arg(modeLabel)
+    }
+    if (st.status === "awaiting_approval") {
+      return strings.t("tooltip.awaitingApproval").arg(label || modeLabel)
     }
     if (st.status === "connecting") {
       return strings.t("tooltip.connecting").arg(label || modeLabel)
@@ -254,7 +270,7 @@ BarWidget {
   onBarChanged: syncPanel()
   onSettingsChanged: syncPanel()
   onAuspixStateChanged: {
-    if (root.isConnected || root.isConnecting) {
+    if (root.isSessionActive) {
       root.selectedDirection = root.auspixState.direction
     }
     syncPanel()
@@ -276,12 +292,12 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.barIconGlyph()
-    active: root.isConnected || root.hasError
-    dimmed: !root.isConnected && !root.isConnecting && !root.hasError
+    active: root.isConnected || root.isAwaitingApproval || root.hasError
+    dimmed: !root.isSessionActive && !root.hasError
     tooltipText: root.buildTooltip()
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {
-        if (root.isConnected || root.isConnecting) root.disconnectAudio()
+        if (root.isSessionActive) root.disconnectAudio()
         else root.connectLast()
       } else {
         root.toggle()

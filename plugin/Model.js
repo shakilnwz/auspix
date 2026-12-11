@@ -2,6 +2,7 @@
 // Deliberately free of QML imports so unit tests can evaluate it in Node.js.
 
 var MAX_DEVICES = 16;
+var MAX_SAVED_PINS = 32;
 var MAX_TEXT_LEN = 80;
 var MAX_ERROR_LEN = 160;
 var DEFAULT_PORT = 48210;
@@ -26,6 +27,27 @@ function sanitizeText(value, maxLen) {
     str = str.slice(0, limit - 1) + "\u2026";
   }
   return str;
+}
+
+function validatePin(raw) {
+  var text = String(raw === undefined || raw === null ? "" : raw).trim().replace(/[\s-]+/g, "");
+  if (text === "") {
+    return { valid: true, pin: "" };
+  }
+  if (!/^\d{6}$/.test(text)) {
+    return { valid: false, pin: "" };
+  }
+  return { valid: true, pin: text };
+}
+
+function extractHost(rawTarget) {
+  var text = String(rawTarget === undefined || rawTarget === null ? "" : rawTarget).trim();
+  if (!text) return "";
+  var idx = text.indexOf(":");
+  if (idx !== -1 && text.indexOf(":", idx + 1) === -1) {
+    return text.slice(0, idx);
+  }
+  return text;
 }
 
 function defaultState() {
@@ -54,7 +76,7 @@ function parseState(raw) {
   if (!parsed || typeof parsed !== "object") return fallback;
 
   var status = String(parsed.status || "disconnected");
-  if (status !== "disconnected" && status !== "connecting" && status !== "connected" && status !== "error") {
+  if (status !== "disconnected" && status !== "connecting" && status !== "awaiting_approval" && status !== "connected" && status !== "error") {
     status = "disconnected";
   }
 
@@ -91,6 +113,7 @@ function parseScan(raw) {
     lastWifiHost: "",
     lastPort: DEFAULT_PORT,
     lastUsbSerial: "",
+    savedPins: {},
     apkExists: false,
     adbError: ""
   };
@@ -142,6 +165,18 @@ function parseScan(raw) {
   var lastPort = Number(cfg.lastPort) || DEFAULT_PORT;
   if (lastPort < 1 || lastPort > 65535) lastPort = DEFAULT_PORT;
 
+  var savedPins = {};
+  if (cfg.savedPins && typeof cfg.savedPins === "object") {
+    var keys = Object.keys(cfg.savedPins);
+    for (var k = 0; k < keys.length && k < MAX_SAVED_PINS; k++) {
+      var pinHost = sanitizeText(keys[k], MAX_TEXT_LEN);
+      var pinCheck = validatePin(cfg.savedPins[keys[k]]);
+      if (pinHost && pinCheck.valid && pinCheck.pin !== "") {
+        savedPins[pinHost] = pinCheck.pin;
+      }
+    }
+  }
+
   return {
     usb: usb,
     wifi: wifi,
@@ -150,6 +185,7 @@ function parseScan(raw) {
     lastWifiHost: sanitizeText(cfg.lastWifiHost, MAX_TEXT_LEN),
     lastPort: lastPort,
     lastUsbSerial: sanitizeText(cfg.lastUsbSerial, MAX_TEXT_LEN),
+    savedPins: savedPins,
     apkExists: parsed.apkExists === true,
     adbError: sanitizeText(parsed.adbError, MAX_ERROR_LEN)
   };
