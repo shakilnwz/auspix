@@ -395,7 +395,9 @@ func findAPKPath(explicit string) string {
 	candidates := []string{
 		filepath.Join(home, ".local", "share", "auspix", "auspix.apk"),
 		filepath.Join(exeDir, "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+		filepath.Join(exeDir, "..", "apk", "auspix.apk"),
 		filepath.Join("android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+		filepath.Join("apk", "auspix.apk"),
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {

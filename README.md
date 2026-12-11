@@ -16,27 +16,25 @@ The Android app opens the listening TCP socket (`48210`) and the PC connects out
 ## Quick Install
 
 ```bash
+git clone https://github.com/shakilnwz/auspix.git
+cd auspix
 ./install.sh
 ```
 
-This builds `daemon/auspix` to `~/.local/bin/auspix`, copies the built Android APK (if present) to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
+This builds `daemon/auspix` to `~/.local/bin/auspix`, installs the prebuilt Android APK (`apk/auspix.apk`) to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
 
-## Installing the Android App
+## Installing the Android App (Prebuilt APK)
 
-If you haven't built the APK yet:
+A prebuilt APK is already included in [`apk/auspix.apk`](apk/auspix.apk) and on [GitHub Releases](https://github.com/shakilnwz/auspix/releases/latest) — you do **not** need Android Studio or Gradle to use Auspix.
 
-```bash
-cd android
-JAVA_HOME=$(mise where java@temurin-21.0.13.1+2.0.LTS) ANDROID_HOME=$HOME/Android/Sdk ./gradlew assembleDebug
-```
+- **Over USB** (with USB debugging enabled):
+  ```bash
+  auspix install-apk
+  ```
+  (Or click **Install APK on phone** directly in the Omarchy bar popup.)
+- **Manually on your phone**: download `auspix.apk` from [Releases](https://github.com/shakilnwz/auspix/releases/latest) (or copy `~/.local/share/auspix/auspix.apk` / `apk/auspix.apk`) and install it.
 
-Then install onto a USB-connected phone (with USB debugging enabled):
-
-```bash
-auspix install-apk
-```
-
-Or copy `~/.local/share/auspix/auspix.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) to your phone and install it manually. When prompted on Android, allow **Microphone** permission if you plan to use `Mic` or `Both` mode (speaker-only still works without microphone permission).
+When prompted on Android, allow **Microphone** permission if you plan to use `Mic` or `Both` mode (speaker-only still works without microphone permission).
 
 ## Usage
 
@@ -66,7 +64,7 @@ Or copy `~/.local/share/auspix/auspix.apk` (or `android/app/build/outputs/apk/de
 | `auspix scan [--json]` | List detected USB and mDNS Wi-Fi devices |
 | `auspix install-apk [--serial <id>]` | Install the Auspix APK over ADB |
 
-## Building & Testing
+## Building from Source & Testing
 
 ```bash
 # Go daemon unit + bidirectional loopback tests
@@ -75,6 +73,6 @@ cd daemon && go test -count=1 -race -v ./...
 # Plugin JS model & sanitization tests
 node plugin/test/test_model.mjs
 
-# Android APK
-cd android && ./gradlew assembleDebug
+# Rebuild the Android APK from source (optional)
+cd android && JAVA_HOME=$(mise where java@temurin-21.0.13.1+2.0.LTS) ANDROID_HOME=$HOME/Android/Sdk ./gradlew assembleDebug
 ```

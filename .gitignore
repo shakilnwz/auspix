@@ -4,4 +4,5 @@ android/local.properties
 android/app/build
 android/build
 *.apk
+!apk/auspix.apk
 .DS_Store

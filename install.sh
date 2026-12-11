@@ -6,14 +6,21 @@ BIN_DIR="$HOME/.local/bin"
 SHARE_DIR="$HOME/.local/share/auspix"
 PLUGINS_DIR="$HOME/.config/omarchy/plugins"
 PLUGIN_ID="shakilnwz.auspix"
-APK_PATH="$ROOT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
+BUILT_APK_PATH="$ROOT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
+PREBUILT_APK_PATH="$ROOT_DIR/apk/auspix.apk"
+APK_PATH=""
+if [[ -f "$BUILT_APK_PATH" ]]; then
+  APK_PATH="$BUILT_APK_PATH"
+elif [[ -f "$PREBUILT_APK_PATH" ]]; then
+  APK_PATH="$PREBUILT_APK_PATH"
+fi
 
 echo "==> Building auspix daemon..."
 (cd "$ROOT_DIR/daemon" && go build -o auspix .)
 mkdir -p "$BIN_DIR"
 install -m 755 "$ROOT_DIR/daemon/auspix" "$BIN_DIR/auspix"
 
-if [[ -f "$APK_PATH" ]]; then
+if [[ -n "$APK_PATH" ]]; then
   echo "==> Installing APK copy to $SHARE_DIR/auspix.apk..."
   mkdir -p "$SHARE_DIR"
   install -m 644 "$APK_PATH" "$SHARE_DIR/auspix.apk"
