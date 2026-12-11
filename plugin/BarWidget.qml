@@ -1,0 +1,250 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Model.js" as Model
+
+BarWidget {
+  id: root
+  moduleName: "shakilnwz.auspix"
+
+  // Optional overrides for `omarchy agent look plugin --set ...`
+  property string previewStatus: ""
+  property string previewTarget: ""
+  property string previewMode: "usb"
+
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (homeDir ? homeDir + "/.local/state" : "")) + "/auspix"
+  readonly property string stateFilePath: stateDir ? stateDir + "/state.json" : ""
+
+  property var scanData: Model.parseScan("")
+  property bool actionBusy: actionProc.running
+  property bool scanBusy: scanProc.running
+  property string localError: ""
+  property string localNotice: ""
+
+  readonly property var fileState: Model.parseState(stateFile.text)
+  readonly property var auspixState: {
+    if (previewStatus !== "") {
+      return {
+        status: previewStatus,
+        mode: previewMode || "usb",
+        target: Model.sanitizeText(previewTarget || "Pixel 8", 80),
+        deviceName: Model.sanitizeText(previewTarget || "Pixel 8", 80),
+        error: previewStatus === "error" ? Model.sanitizeText(previewTarget || "Connection failed", 160) : "",
+        sampleRate: 48000,
+        channels: 2,
+        pid: 1
+      }
+    }
+    return fileState
+  }
+
+  readonly property bool isConnected: auspixState.status === "connected"
+  readonly property bool isConnecting: auspixState.status === "connecting"
+  readonly property bool hasError: auspixState.status === "error"
+  readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
+  readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  WatchedFile {
+    id: stateFile
+    path: root.stateFilePath
+  }
+
+  Process {
+    id: scanProc
+    running: false
+    command: ["auspix", "scan", "--json"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.scanData = Model.parseScan(text)
+        root.syncPanel()
+      }
+    }
+  }
+
+  property string pendingActionKind: ""
+
+  Process {
+    id: actionProc
+    running: false
+    property string errBuf: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: actionProc.errBuf = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      stateFile.reread()
+      if (exitCode !== 0) {
+        let msg = Model.sanitizeText(actionProc.errBuf, 160)
+        if (msg !== "") root.localError = msg
+      } else {
+        root.localError = ""
+        if (root.pendingActionKind === "install-apk") {
+          root.localNotice = strings.t("notice.apkInstalled")
+          noticeTimer.restart()
+        }
+      }
+      root.pendingActionKind = ""
+      actionProc.errBuf = ""
+      if (root.opened) root.refreshScan()
+      root.syncPanel()
+    }
+  }
+
+  Timer {
+    id: noticeTimer
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      root.localNotice = ""
+      root.syncPanel()
+    }
+  }
+
+  function refreshScan() {
+    if (!scanProc.running) scanProc.running = true
+    stateFile.reread()
+  }
+
+  function runAuspix(kind, args) {
+    if (actionProc.running) return
+    root.localError = ""
+    root.localNotice = ""
+    root.pendingActionKind = kind
+    actionProc.errBuf = ""
+    actionProc.command = ["auspix"].concat(args)
+    actionProc.running = true
+    syncPanel()
+  }
+
+  function connectUsb(serial) {
+    var args = ["connect", "--usb"]
+    if (serial && String(serial).trim() !== "") args.push(String(serial).trim())
+    runAuspix("connect", args)
+  }
+
+  function connectWifi(rawTarget) {
+    var v = Model.validateWifiHost(rawTarget)
+    if (!v.valid) {
+      root.localError = strings.t("error.invalidHost")
+      syncPanel()
+      return false
+    }
+    runAuspix("connect", ["connect", "--wifi", v.target])
+    return true
+  }
+
+  function connectLast() {
+    runAuspix("connect", ["connect", "--last"])
+  }
+
+  function disconnectAudio() {
+    runAuspix("disconnect", ["disconnect"])
+  }
+
+  function installApk(serial) {
+    var args = ["install-apk"]
+    if (serial && String(serial).trim() !== "") {
+      args.push("--serial")
+      args.push(String(serial).trim())
+    }
+    runAuspix("install-apk", args)
+  }
+
+  function open() {
+    refreshScan()
+    if (panelLoader.item) panelLoader.item.open()
+  }
+
+  function close() {
+    if (panelLoader.item) panelLoader.item.close()
+  }
+
+  function toggle() {
+    if (opened) close()
+    else open()
+  }
+
+  function closeForPopoutSwitch() {
+    if (panelLoader.item) panelLoader.item.closeForPopoutSwitch()
+  }
+
+  function syncPanel() {
+    if (!panelLoader.item) return
+    panelLoader.item.bar = root.bar
+    panelLoader.item.anchorItem = button
+    panelLoader.item.hostWidget = root
+    panelLoader.item.settings = root.settings
+    panelLoader.item.auspixState = root.auspixState
+    panelLoader.item.scanData = root.scanData
+    panelLoader.item.actionBusy = root.actionBusy
+    panelLoader.item.scanBusy = root.scanBusy
+    panelLoader.item.localError = root.localError
+    panelLoader.item.localNotice = root.localNotice
+  }
+
+  function buildTooltip() {
+    var st = root.auspixState
+    var label = Model.sanitizeText(st.deviceName || st.target || "", 60)
+    var modeLabel = st.mode === "wifi" ? strings.t("mode.wifi") : strings.t("mode.usb")
+    if (st.status === "connected") {
+      return strings.t("tooltip.connected").arg(label || modeLabel).arg(modeLabel)
+    }
+    if (st.status === "connecting") {
+      return strings.t("tooltip.connecting").arg(label || modeLabel)
+    }
+    if (st.status === "error") {
+      return strings.t("tooltip.error").arg(Model.sanitizeText(st.error || strings.t("status.error"), 80))
+    }
+    return strings.t("tooltip.disconnected")
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  onBarChanged: syncPanel()
+  onSettingsChanged: syncPanel()
+  onAuspixStateChanged: syncPanel()
+
+  Loader {
+    id: panelLoader
+    active: true
+    source: Qt.resolvedUrl("Panel.qml")
+    visible: false
+    onLoaded: {
+      root.syncPanel()
+      Qt.callLater(root.syncPanel)
+    }
+  }
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    // md-cast_audio when streaming, md-cellphone_sound when idle
+    text: root.isConnected ? "\u{F101E}" : "\u{F0952}"
+    active: root.isConnected || root.hasError
+    dimmed: !root.isConnected && !root.isConnecting && !root.hasError
+    tooltipText: root.buildTooltip()
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.RightButton) {
+        if (root.isConnected || root.isConnecting) root.disconnectAudio()
+        else root.connectLast()
+      } else {
+        root.toggle()
+      }
+    }
+  }
+}

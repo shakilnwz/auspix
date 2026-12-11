@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "shakilnwz.auspix",
+  "name": "Auspix",
+  "version": "1.0.0",
+  "author": "shakilnwz",
+  "description": "Use an Android device as a desktop speaker over USB or Wi-Fi",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Auspix",
+    "description": "Stream desktop audio to an Android device over USB or Wi-Fi",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

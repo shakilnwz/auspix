@@ -1,0 +1,7 @@
+daemon/auspix
+android/.gradle
+android/local.properties
+android/app/build
+android/build
+*.apk
+.DS_Store
