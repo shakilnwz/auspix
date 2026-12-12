@@ -38,6 +38,8 @@ Options:
   --webserve        Install the full webapp build (USB + Wi-Fi + Web Speaker)
   --version <tag>   Install a specific release tag (e.g. v1.2.0)
   --release         Force downloading prebuilt release assets instead of building locally
+  --uninstall       Remove the Auspix binary, APK copy, and Omarchy plugin
+  --purge           With --uninstall, also remove saved config, PINs, state, and logs
   -h, --help        Show this help message
 
 Environment overrides:
@@ -103,6 +105,49 @@ resolve_omarchy_path() {
   fi
 }
 
+uninstall() {
+  echo "==> Stopping Auspix..."
+  if [ -x "$BIN_DIR/auspix" ]; then
+    "$BIN_DIR/auspix" disconnect >/dev/null 2>&1 || true
+  fi
+  STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/auspix"
+  CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/auspix"
+  if [ -f "$STATE_DIR/auspixd.pid" ]; then
+    pid=$(tr -cd '0-9' < "$STATE_DIR/auspixd.pid")
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
+
+  echo "==> Removing binary $BIN_DIR/auspix..."
+  rm -f "$BIN_DIR/auspix"
+
+  echo "==> Removing APK copy $SHARE_DIR..."
+  rm -rf "$SHARE_DIR"
+
+  echo "==> Removing Omarchy plugin $PLUGINS_DIR/$PLUGIN_ID..."
+  rm -rf "$PLUGINS_DIR/$PLUGIN_ID"
+  for bak in "$PLUGINS_DIR"/."$PLUGIN_ID".bak.*; do
+    [ -e "$bak" ] && rm -rf "$bak"
+  done
+
+  if [ "$PURGE" -eq 1 ]; then
+    echo "==> Purging config and state ($CONFIG_DIR, $STATE_DIR)..."
+    rm -rf "$CONFIG_DIR" "$STATE_DIR"
+  fi
+
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+    omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
+  fi
+
+  echo "Done! Auspix uninstalled."
+  if [ "$PURGE" -eq 0 ]; then
+    echo "  Kept config/state: $CONFIG_DIR, $STATE_DIR (use --uninstall --purge to remove)"
+  fi
+  echo "  Remove the Android app from your phone separately."
+}
+
 main() {
   REPO="${AUSPIX_REPO:-shakilnwz/auspix}"
   VERSION="${AUSPIX_VERSION:-}"
@@ -112,6 +157,8 @@ main() {
   PLUGINS_DIR="${AUSPIX_PLUGINS_DIR:-$HOME/.config/omarchy/plugins}"
   PLUGIN_ID="shakilnwz.auspix"
   FORCE_RELEASE=0
+  UNINSTALL=0
+  PURGE=0
   case "${AUSPIX_WEBSERVE:-0}" in
     1|true|TRUE|yes|YES) WEBSERVE=1 ;;
     0|false|FALSE|no|NO|"") WEBSERVE=0 ;;
@@ -135,6 +182,12 @@ main() {
       --release)
         FORCE_RELEASE=1
         ;;
+      --uninstall)
+        UNINSTALL=1
+        ;;
+      --purge)
+        PURGE=1
+        ;;
       -h|--help)
         usage
         return 0
@@ -147,6 +200,15 @@ main() {
     esac
     shift
   done
+
+  if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
+    die "--purge can only be used with --uninstall"
+  fi
+
+  if [ "$UNINSTALL" -eq 1 ]; then
+    uninstall
+    return 0
+  fi
 
   if [ -n "$VERSION" ]; then
     case "$VERSION" in
