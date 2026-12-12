@@ -144,7 +144,9 @@ Panel {
       PanelKeyCatcher {
         id: keyCatcher
         implicitHeight: contentColumn.implicitHeight
-        blocked: wifiField.activeFocus || pinField.activeFocus
+        blocked: wifiField.activeFocus || pinField.activeFocus || devicePinFocused
+
+        property bool devicePinFocused: false
 
         property alias keyCatcherItem: keyCatcher
         property alias wifiInput: wifiField
@@ -605,12 +607,17 @@ Panel {
             delegate: Item {
               required property var modelData
               width: contentColumn.width
-              height: Math.max(wifiRowLabel.implicitHeight, wifiRowBtn.implicitHeight)
+              height: Math.max(wifiRowLabel.implicitHeight, wifiRowBtn.implicitHeight, devicePinField.implicitHeight)
+
+              function connectDevice() {
+                wifiField.text = modelData.host
+                if (root.hostWidget) root.hostWidget.connectWifi(modelData.host + ":" + modelData.port, devicePinField.text)
+              }
 
               Row {
                 id: wifiRowLabel
                 anchors.left: parent.left
-                anchors.right: wifiRowBtn.left
+                anchors.right: devicePinField.left
                 anchors.rightMargin: Style.space(8)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(8)
@@ -636,6 +643,23 @@ Panel {
                 }
               }
 
+              TextField {
+                id: devicePinField
+                width: Math.round(contentColumn.width * 0.26)
+                anchors.right: wifiRowBtn.left
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
+                placeholderText: root.hasSavedPinForHost(modelData.host)
+                  ? strings.t("wifi.pinSaved")
+                  : strings.t("wifi.pinPlaceholder")
+                maximumLength: 8
+                foreground: root.foreground
+                accent: root.accent
+                onActiveFocusChanged: keyCatcher.devicePinFocused = activeFocus
+                onAccepted: parent.connectDevice()
+                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+              }
+
               Button {
                 id: wifiRowBtn
                 anchors.right: parent.right
@@ -647,10 +671,7 @@ Panel {
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
-                onClicked: {
-                  wifiField.text = modelData.host
-                  if (root.hostWidget) root.hostWidget.connectWifi(modelData.host + ":" + modelData.port, pinField.text)
-                }
+                onClicked: parent.connectDevice()
               }
             }
           }
