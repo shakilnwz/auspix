@@ -16,13 +16,29 @@ Auspix consists of three minimal components:
 
 ## Quick Install
 
+Install the latest release on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
+
+```bash
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh
+```
+
+To pin a specific release version:
+
+```bash
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --version v1.2.0
+```
+
+This downloads the prebuilt static `auspix` binary, Omarchy plugin, and Android APK for your architecture, verifies SHA-256 checksums against `checksums.txt`, installs `auspix` to `~/.local/bin/auspix`, copies the APK to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
+
+### Install from Source
+
 ```bash
 git clone https://github.com/shakilnwz/auspix.git
 cd auspix
 ./install.sh
 ```
 
-This builds `daemon/auspix` to `~/.local/bin/auspix`, installs the prebuilt Android APK (`apk/auspix.apk`) to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
+This builds `daemon/auspix` with Go, installs the binary, APK copy, and Omarchy plugin, validates the plugin, and places it on the Omarchy bar.
 
 ## Installing the Android App (Prebuilt APK)
 

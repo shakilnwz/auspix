@@ -1,50 +1,300 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="$HOME/.local/bin"
-SHARE_DIR="$HOME/.local/share/auspix"
-PLUGINS_DIR="$HOME/.config/omarchy/plugins"
-PLUGIN_ID="shakilnwz.auspix"
-BUILT_APK_PATH="$ROOT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
-PREBUILT_APK_PATH="$ROOT_DIR/apk/auspix.apk"
-APK_PATH=""
-if [[ -f "$BUILT_APK_PATH" ]]; then
-  APK_PATH="$BUILT_APK_PATH"
-elif [[ -f "$PREBUILT_APK_PATH" ]]; then
-  APK_PATH="$PREBUILT_APK_PATH"
-fi
+TMP_DIR=""
+TMP_BIN=""
 
-echo "==> Building auspix daemon..."
-(cd "$ROOT_DIR/daemon" && go build -o auspix .)
-mkdir -p "$BIN_DIR"
-install -m 755 "$ROOT_DIR/daemon/auspix" "$BIN_DIR/auspix"
+cleanup() {
+  if [ -n "${TMP_BIN:-}" ] && [ -f "$TMP_BIN" ]; then
+    rm -f "$TMP_BIN"
+  fi
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
 
-if [[ -n "$APK_PATH" ]]; then
-  echo "==> Installing APK copy to $SHARE_DIR/auspix.apk..."
-  mkdir -p "$SHARE_DIR"
-  install -m 644 "$APK_PATH" "$SHARE_DIR/auspix.apk"
-fi
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT; exit 130' INT
+trap 'cleanup; trap - EXIT; exit 143' TERM
 
-echo "==> Installing Omarchy plugin..."
-mkdir -p "$PLUGINS_DIR"
-rm -rf "$PLUGINS_DIR/$PLUGIN_ID"
-mkdir -p "$PLUGINS_DIR/$PLUGIN_ID"
-cp -R "$ROOT_DIR/plugin/manifest.json" "$ROOT_DIR/plugin/BarWidget.qml" "$ROOT_DIR/plugin/Panel.qml" "$ROOT_DIR/plugin/Model.js" "$ROOT_DIR/plugin/i18n" "$PLUGINS_DIR/$PLUGIN_ID/"
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
 
-echo "==> Validating plugin..."
-omarchy plugin validate "$PLUGINS_DIR/$PLUGIN_ID"
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    die "required command not found: $1"
+  fi
+}
 
-echo "==> Placing widget on Omarchy bar..."
-omarchy bar put "$PLUGIN_ID" --section right
+usage() {
+  cat <<'EOF'
+Usage: install.sh [OPTIONS]
 
-if command -v omarchy-shell >/dev/null 2>&1; then
-  omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
-fi
+Install the Auspix daemon, Omarchy shell bar plugin, and Android APK copy.
 
-echo "Done! Auspix installed:"
-echo "  Binary: $BIN_DIR/auspix"
-if [[ -f "$SHARE_DIR/auspix.apk" ]]; then
-  echo "  APK:    $SHARE_DIR/auspix.apk"
-fi
-echo "  Plugin: $PLUGINS_DIR/$PLUGIN_ID"
+Options:
+  --version <tag>   Install a specific release tag (e.g. v1.2.0)
+  --release         Force downloading prebuilt release assets instead of building locally
+  -h, --help        Show this help message
+
+Environment overrides:
+  AUSPIX_REPO         GitHub repo slug (default: shakilnwz/auspix)
+  AUSPIX_VERSION      Release tag to install (default: latest)
+  AUSPIX_BASE_URL     Custom base URL for release assets (for mirrors/testing)
+  AUSPIX_BIN_DIR      Binary install directory (default: $HOME/.local/bin)
+  AUSPIX_SHARE_DIR    APK install directory (default: $HOME/.local/share/auspix)
+  AUSPIX_PLUGINS_DIR  Omarchy plugins directory (default: $HOME/.config/omarchy/plugins)
+EOF
+}
+
+verify_checksum() {
+  chk_file="$1"
+  chk_name="$2"
+  chk_sums="$3"
+  chk_tool="$4"
+
+  chk_expected=$(awk -v name="$chk_name" '
+    NF >= 2 {
+      f = $2
+      sub(/^\*/, "", f)
+      sub(/^\.\//, "", f)
+      if (f == name) {
+        print $1
+        exit
+      }
+    }
+  ' "$chk_sums")
+
+  if [ -z "$chk_expected" ]; then
+    die "missing checksum entry for $chk_name"
+  fi
+
+  case "$chk_tool" in
+    sha256sum) chk_actual=$(sha256sum "$chk_file" | awk '{print $1}') ;;
+    shasum) chk_actual=$(shasum -a 256 "$chk_file" | awk '{print $1}') ;;
+    *) die "unsupported checksum tool: $chk_tool" ;;
+  esac
+
+  if [ "$chk_actual" != "$chk_expected" ]; then
+    die "checksum mismatch for $chk_name (expected $chk_expected, got $chk_actual)"
+  fi
+}
+
+resolve_omarchy_path() {
+  if [ -z "${OMARCHY_PATH:-}" ]; then
+    if [ -r /etc/omarchy.conf ]; then
+      # shellcheck disable=SC1091
+      . /etc/omarchy.conf
+    fi
+    if [ -z "${OMARCHY_PATH:-}" ]; then
+      if [ -d /usr/share/omarchy ]; then
+        OMARCHY_PATH="/usr/share/omarchy"
+      elif [ -d "$HOME/.local/share/omarchy" ]; then
+        OMARCHY_PATH="$HOME/.local/share/omarchy"
+      fi
+    fi
+    if [ -n "${OMARCHY_PATH:-}" ]; then
+      export OMARCHY_PATH
+    fi
+  fi
+}
+
+main() {
+  REPO="${AUSPIX_REPO:-shakilnwz/auspix}"
+  VERSION="${AUSPIX_VERSION:-}"
+  BASE_URL_OVERRIDE="${AUSPIX_BASE_URL:-}"
+  BIN_DIR="${AUSPIX_BIN_DIR:-$HOME/.local/bin}"
+  SHARE_DIR="${AUSPIX_SHARE_DIR:-$HOME/.local/share/auspix}"
+  PLUGINS_DIR="${AUSPIX_PLUGINS_DIR:-$HOME/.config/omarchy/plugins}"
+  PLUGIN_ID="shakilnwz.auspix"
+  FORCE_RELEASE=0
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version)
+        shift
+        [ $# -gt 0 ] || die "--version requires an argument"
+        VERSION="$1"
+        ;;
+      --version=*)
+        VERSION="${1#--version=}"
+        [ -n "$VERSION" ] || die "--version requires an argument"
+        ;;
+      --release)
+        FORCE_RELEASE=1
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        usage >&2
+        return 1
+        ;;
+    esac
+    shift
+  done
+
+  if [ -n "$VERSION" ]; then
+    case "$VERSION" in
+      v*) ;;
+      *) VERSION="v$VERSION" ;;
+    esac
+  fi
+
+  LOCAL_ROOT=""
+  if [ "$FORCE_RELEASE" -eq 0 ] && [ -z "$VERSION" ] && [ -z "$BASE_URL_OVERRIDE" ]; then
+    case "$0" in
+      */*|*.sh)
+        if [ -f "$0" ]; then
+          CANDIDATE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          if [ -f "$CANDIDATE_DIR/daemon/go.mod" ] && [ -f "$CANDIDATE_DIR/plugin/manifest.json" ]; then
+            LOCAL_ROOT="$CANDIDATE_DIR"
+          fi
+        fi
+        ;;
+    esac
+  fi
+
+  APK_SRC=""
+  if [ -n "$LOCAL_ROOT" ]; then
+    require_cmd go
+
+    BUILT_APK_PATH="$LOCAL_ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
+    PREBUILT_APK_PATH="$LOCAL_ROOT/apk/auspix.apk"
+    if [ -f "$BUILT_APK_PATH" ]; then
+      APK_SRC="$BUILT_APK_PATH"
+    elif [ -f "$PREBUILT_APK_PATH" ]; then
+      APK_SRC="$PREBUILT_APK_PATH"
+    fi
+
+    echo "==> Building auspix daemon..."
+    (cd "$LOCAL_ROOT/daemon" && go build -o auspix .)
+    BIN_SRC="$LOCAL_ROOT/daemon/auspix"
+    PLUGIN_SRC_DIR="$LOCAL_ROOT/plugin"
+  else
+    OS_NAME=$(uname -s)
+    if [ "$OS_NAME" != "Linux" ]; then
+      die "unsupported OS: $OS_NAME (auspix supports Linux only)"
+    fi
+
+    RAW_ARCH=$(uname -m)
+    case "$RAW_ARCH" in
+      x86_64|amd64) ARCH="amd64" ;;
+      aarch64|arm64) ARCH="arm64" ;;
+      *) die "unsupported architecture: $RAW_ARCH (supported: x86_64/amd64, aarch64/arm64)" ;;
+    esac
+
+    require_cmd curl
+    require_cmd tar
+
+    if [ -n "$BASE_URL_OVERRIDE" ]; then
+      BASE_URL="${BASE_URL_OVERRIDE%/}"
+    elif [ -n "$VERSION" ]; then
+      BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
+    else
+      BASE_URL="https://github.com/$REPO/releases/latest/download"
+    fi
+
+    TMP_DIR=$(mktemp -d)
+    BUNDLE_NAME="auspix-linux-${ARCH}.tar.gz"
+    APK_NAME="auspix.apk"
+    CHECKSUMS_NAME="checksums.txt"
+
+    echo "==> Downloading Auspix release assets ($ARCH)..."
+    curl -fsSL "$BASE_URL/$CHECKSUMS_NAME" -o "$TMP_DIR/$CHECKSUMS_NAME"
+    curl -fsSL "$BASE_URL/$BUNDLE_NAME" -o "$TMP_DIR/$BUNDLE_NAME"
+    curl -fsSL "$BASE_URL/$APK_NAME" -o "$TMP_DIR/$APK_NAME"
+
+    SHA_TOOL=""
+    if command -v sha256sum >/dev/null 2>&1; then
+      SHA_TOOL="sha256sum"
+    elif command -v shasum >/dev/null 2>&1; then
+      SHA_TOOL="shasum"
+    else
+      echo "Warning: neither sha256sum nor shasum found; skipping SHA-256 verification" >&2
+    fi
+
+    if [ -n "$SHA_TOOL" ]; then
+      echo "==> Verifying SHA-256 checksums..."
+      verify_checksum "$TMP_DIR/$BUNDLE_NAME" "$BUNDLE_NAME" "$TMP_DIR/$CHECKSUMS_NAME" "$SHA_TOOL"
+      verify_checksum "$TMP_DIR/$APK_NAME" "$APK_NAME" "$TMP_DIR/$CHECKSUMS_NAME" "$SHA_TOOL"
+    fi
+
+    mkdir -p "$TMP_DIR/bundle"
+    tar -xzf "$TMP_DIR/$BUNDLE_NAME" -C "$TMP_DIR/bundle"
+
+    BIN_SRC="$TMP_DIR/bundle/auspix"
+    APK_SRC="$TMP_DIR/$APK_NAME"
+    PLUGIN_SRC_DIR="$TMP_DIR/bundle/plugin"
+
+    [ -f "$BIN_SRC" ] || die "release archive missing auspix binary"
+    [ -f "$PLUGIN_SRC_DIR/manifest.json" ] || die "release archive missing plugin files"
+  fi
+
+  echo "==> Installing auspix binary to $BIN_DIR/auspix..."
+  mkdir -p "$BIN_DIR"
+  TMP_BIN="$BIN_DIR/.auspix.tmp.$$"
+  install -m 755 "$BIN_SRC" "$TMP_BIN"
+  mv -f "$TMP_BIN" "$BIN_DIR/auspix"
+  TMP_BIN=""
+
+  if [ -n "$APK_SRC" ] && [ -f "$APK_SRC" ]; then
+    echo "==> Installing APK copy to $SHARE_DIR/auspix.apk..."
+    mkdir -p "$SHARE_DIR"
+    install -m 644 "$APK_SRC" "$SHARE_DIR/auspix.apk"
+  fi
+
+  echo "==> Installing Omarchy plugin..."
+  mkdir -p "$PLUGINS_DIR"
+  rm -rf "$PLUGINS_DIR/$PLUGIN_ID"
+  mkdir -p "$PLUGINS_DIR/$PLUGIN_ID"
+  cp -R \
+    "$PLUGIN_SRC_DIR/manifest.json" \
+    "$PLUGIN_SRC_DIR/BarWidget.qml" \
+    "$PLUGIN_SRC_DIR/Panel.qml" \
+    "$PLUGIN_SRC_DIR/Model.js" \
+    "$PLUGIN_SRC_DIR/i18n" \
+    "$PLUGINS_DIR/$PLUGIN_ID/"
+
+  resolve_omarchy_path
+
+  if command -v omarchy >/dev/null 2>&1; then
+    echo "==> Validating plugin..."
+    omarchy plugin validate "$PLUGINS_DIR/$PLUGIN_ID"
+
+    if command -v omarchy-shell >/dev/null 2>&1; then
+      omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+    fi
+
+    echo "==> Placing widget on Omarchy bar..."
+    omarchy bar put "$PLUGIN_ID" --section right
+  else
+    echo "Note: 'omarchy' CLI not found; skipping Omarchy plugin validation and bar placement."
+  fi
+
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
+  fi
+
+  echo "Done! Auspix installed:"
+  echo "  Binary: $BIN_DIR/auspix"
+  if [ -f "$SHARE_DIR/auspix.apk" ]; then
+    echo "  APK:    $SHARE_DIR/auspix.apk"
+  fi
+  echo "  Plugin: $PLUGINS_DIR/$PLUGIN_ID"
+
+  case ":${PATH:-}:" in
+    *":$BIN_DIR:"*) ;;
+    *)
+      echo ""
+      echo "Note: $BIN_DIR is not in your PATH. Add it with:"
+      echo "  export PATH=\"$BIN_DIR:\$PATH\""
+      ;;
+  esac
+}
+
+main "$@"
