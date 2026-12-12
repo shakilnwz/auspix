@@ -6,6 +6,7 @@ var MAX_SAVED_PINS = 32;
 var MAX_TEXT_LEN = 80;
 var MAX_ERROR_LEN = 160;
 var DEFAULT_PORT = 48210;
+var DEFAULT_WEB_PORT = 48211;
 
 function normalizeDirection(value) {
   var dir = String(value === undefined || value === null ? "" : value).toLowerCase().trim();
@@ -50,6 +51,31 @@ function extractHost(rawTarget) {
   return text;
 }
 
+function sanitizeWebUrl(raw) {
+  var str = String(raw === undefined || raw === null ? "" : raw).trim();
+  if (!str || str.length > 120) return "";
+  if (/[\x00-\x1f\x7f\s<>"'&]/.test(str)) return "";
+  if (!/^https?:\/\/[A-Za-z0-9._:\[\]-]+(?::\d{1,5})?(?:\/[^\s<>"'&]*)?$/.test(str)) {
+    return "";
+  }
+  return str;
+}
+
+function sanitizeWebQr(raw) {
+  if (!Array.isArray(raw)) return [];
+  var n = raw.length;
+  if (n < 21 || n > 45) return [];
+  var rows = [];
+  for (var i = 0; i < n; i++) {
+    var row = String(raw[i] === undefined || raw[i] === null ? "" : raw[i]);
+    if (row.length !== n || !/^[01]+$/.test(row)) {
+      return [];
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 function defaultState() {
   return {
     status: "disconnected",
@@ -60,6 +86,9 @@ function defaultState() {
     error: "",
     sampleRate: 48000,
     channels: 2,
+    webUrl: "",
+    webPin: "",
+    webQr: [],
     pid: 0
   };
 }
@@ -76,12 +105,19 @@ function parseState(raw) {
   if (!parsed || typeof parsed !== "object") return fallback;
 
   var status = String(parsed.status || "disconnected");
-  if (status !== "disconnected" && status !== "connecting" && status !== "awaiting_approval" && status !== "connected" && status !== "error") {
+  if (
+    status !== "disconnected" &&
+    status !== "connecting" &&
+    status !== "waiting" &&
+    status !== "awaiting_approval" &&
+    status !== "connected" &&
+    status !== "error"
+  ) {
     status = "disconnected";
   }
 
   var mode = String(parsed.mode || "");
-  if (mode !== "usb" && mode !== "wifi") {
+  if (mode !== "usb" && mode !== "wifi" && mode !== "web") {
     mode = "";
   }
 
@@ -90,6 +126,9 @@ function parseState(raw) {
 
   var channels = Number(parsed.channels) || 2;
   if (channels !== 1 && channels !== 2) channels = 2;
+
+  var pinCheck = validatePin(parsed.webPin);
+  var webPin = (pinCheck.valid && pinCheck.pin.length === 6) ? pinCheck.pin : "";
 
   return {
     status: status,
@@ -100,6 +139,9 @@ function parseState(raw) {
     error: sanitizeText(parsed.error, MAX_ERROR_LEN),
     sampleRate: sampleRate,
     channels: channels,
+    webUrl: sanitizeWebUrl(parsed.webUrl),
+    webPin: webPin,
+    webQr: sanitizeWebQr(parsed.webQr),
     pid: Number(parsed.pid) || 0
   };
 }
@@ -115,6 +157,7 @@ function parseScan(raw) {
     lastUsbSerial: "",
     savedPins: {},
     apkExists: false,
+    webSupported: false,
     adbError: ""
   };
   if (!raw || typeof raw !== "string") return empty;
@@ -187,6 +230,7 @@ function parseScan(raw) {
     lastUsbSerial: sanitizeText(cfg.lastUsbSerial, MAX_TEXT_LEN),
     savedPins: savedPins,
     apkExists: parsed.apkExists === true,
+    webSupported: parsed.webSupported === true,
     adbError: sanitizeText(parsed.adbError, MAX_ERROR_LEN)
   };
 }

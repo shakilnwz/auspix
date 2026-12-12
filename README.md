@@ -1,25 +1,32 @@
 # Auspix
 
-Use your Android device as a desktop **speaker**, **microphone**, or **both** over USB or Wi-Fi from Omarchy.
+Use your Android device as a desktop **speaker**, **microphone**, or **both** over USB or Wi-Fi from Omarchy — or use **any phone/device browser over Wi-Fi** as a **speaker** with no app install.
 
 Auspix consists of three minimal components:
-- **`daemon/`** (`auspix`): a Go CLI and detached audio daemon that creates temporary PipeWire/PulseAudio virtual devices (`Auspix_Speaker` sink and/or `Auspix_Mic` source), captures/plays 48 kHz 16-bit PCM, and streams bidirectionally over a single TCP connection.
-- **`plugin/`** (`shakilnwz.auspix`): an Omarchy shell bar widget that follows your theme and lets you choose `Speaker`, `Mic`, or `Both` and connect over USB or Wi-Fi.
+- **`daemon/`** (`auspix`): a Go CLI and detached audio daemon that creates temporary PipeWire/PulseAudio virtual devices (`Auspix_Speaker` sink and/or `Auspix_Mic` source), captures/plays 48 kHz 16-bit PCM, streams bidirectionally to the Android app over TCP, and serves the Wi-Fi **Web Speaker** UI over HTTP/WebSocket (`port 48211`).
+- **`plugin/`** (`shakilnwz.auspix`): an Omarchy shell bar widget that follows your theme and lets you choose `Speaker`, `Mic`, or `Both`, connect over USB or Wi-Fi, or start **Web Speaker** with a QR code and PIN.
 - **`android/`** (`dev.auspix.speaker`): a lightweight Kotlin Android app that listens on TCP port `48210`, advertises itself via mDNS (`_auspix._tcp.`), guards Wi-Fi connections with a 6-digit PIN + per-PC Allow/Deny approval, plays incoming speaker audio with `AudioTrack`, and captures phone mic audio with `AudioRecord` (using `VOICE_COMMUNICATION` + Android's `AcousticEchoCanceler` and `NoiseSuppressor` when both speaker and mic are active).
 
 ## Security & Multi-Device Behavior
 
 - **6-digit Wi-Fi PIN (HMAC-SHA256)**: Your phone generates a 6-digit PIN shown in the Android app (tap **New PIN** anytime to rotate it). The PC proves knowledge of the PIN via challenge-response (`HMAC-SHA256`) so the PIN is never sent in plaintext over Wi-Fi, and Auspix remembers the PIN per phone IP after connecting.
 - **Allow / Deny for New PCs**: The first time a PC connects over Wi-Fi, your phone prompts **Allow PC to connect?** (both in the app and as an actionable notification) before any audio starts or any existing session is displaced. Once allowed, that PC is remembered under **Trusted PCs** (tap **Forget** anytime to clear trusted PCs).
+- **Web Speaker Session PIN (HMAC-SHA256)**: In browser speaker mode, Auspix generates a per-session 6-digit PIN, authenticates the browser via `HMAC-SHA256` challenge-response over WebSocket with same-origin checks and failed-attempt rate limiting, and passes the PIN in the QR URL fragment (`#pin=...`) so it is never sent in HTTP requests.
 - **USB Bypass**: Connections over USB (`adb forward` on `127.0.0.1`) rely on ADB authorization and connect without needing a PIN or prompt.
-- **No UFW Firewall Rules Needed**: The Android app opens TCP port `48210` and your PC connects outward, so Omarchy's UFW firewall stays locked down.
+- **No UFW Firewall Rules Needed for Android App**: The Android app opens TCP port `48210` and your PC connects outward, so Omarchy's UFW firewall stays locked down. (Browser **Web Speaker** listens on port `48211` on your PC, so allow LAN access to `48211/tcp` if UFW blocks incoming connections.)
 
 ## Quick Install
 
-Install the latest release on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
+Install the latest **lean** release (USB + Wi-Fi Android app) on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
 
 ```bash
 curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh
+```
+
+Install the **webserve** release (includes everything: USB + Wi-Fi Android app + Wi-Fi browser **Web Speaker**):
+
+```bash
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --webserve
 ```
 
 To pin a specific release version:
@@ -35,10 +42,11 @@ This downloads the prebuilt static `auspix` binary, Omarchy plugin, and Android 
 ```bash
 git clone https://github.com/shakilnwz/auspix.git
 cd auspix
-./install.sh
+./install.sh            # Lean build (USB + Wi-Fi Android)
+./install.sh --webserve # Full build (USB + Wi-Fi Android + Web Speaker)
 ```
 
-This builds `daemon/auspix` with Go, installs the binary, APK copy, and Omarchy plugin, validates the plugin, and places it on the Omarchy bar.
+This builds `daemon/auspix` with Go (`-tags webserve` when `--webserve` is passed), installs the binary, APK copy, and Omarchy plugin, validates the plugin, and places it on the Omarchy bar.
 
 ## Installing the Android App (Prebuilt APK)
 
@@ -70,6 +78,17 @@ When prompted on Android, allow **Microphone** permission if you plan to use `Mi
 2. Pick the discovered device (or enter its IP) and the 6-digit PIN shown on your phone in the Omarchy bar popup, then click **Connect** (or run `auspix connect --wifi 192.168.0.105 --pin 482913 --direction mic`).
 3. On a new PC, tap **Allow** on the phone when prompted. Subsequent connects from the same PC remember both trust and the PIN.
 
+### Web Speaker (Browser over Wi-Fi, Speaker-Only)
+Requires the `--webserve` build (`./install.sh --webserve` or `sh -s -- --webserve`):
+
+1. Click **Start Web Speaker** in the Omarchy bar popup (or run `auspix serve`).
+2. Scan the QR code with your phone camera (works on iPhone Safari, Android Chrome, or any modern browser — no app install required), or open the displayed `http://<pc-ip>:48211` URL and enter the 6-digit PIN.
+3. Tap **Start Listening** on your phone. Desktop audio switches to your phone speaker immediately and restores automatically when you stop or close the tab.
+4. If UFW blocks your phone from reaching the page, allow LAN access to port `48211` once:
+   ```bash
+   sudo ufw allow proto tcp from 192.168.0.0/16 to any port 48211
+   ```
+
 ## CLI Commands
 
 | Command | Description |
@@ -77,6 +96,7 @@ When prompted on Android, allow **Microphone** permission if you plan to use `Mi
 | `auspix connect --usb [serial] [--direction speaker\|mic\|both]` | Stream audio over USB (`adb forward`) |
 | `auspix connect --wifi <host[:port]> [--pin 123456] [--direction speaker\|mic\|both]` | Stream audio over Wi-Fi |
 | `auspix connect --last [--pin 123456] [--direction speaker\|mic\|both]` | Reconnect using last saved target |
+| `auspix serve [--port 48211] [--pin 123456]` | Start the Wi-Fi Web Speaker server (speaker-only) |
 | `auspix disconnect` | Stop streaming and restore previous sink/source |
 | `auspix status [--json]` | Print live connection state |
 | `auspix scan [--json]` | List detected USB and mDNS Wi-Fi devices |
@@ -85,8 +105,11 @@ When prompted on Android, allow **Microphone** permission if you plan to use `Mi
 ## Building from Source & Testing
 
 ```bash
-# Go daemon unit + auth + bidirectional loopback tests
+# Go daemon unit + auth + bidirectional loopback tests (lean)
 cd daemon && go test -count=1 -race -v ./...
+
+# Go daemon tests including Web Speaker (webserve)
+cd daemon && go test -tags webserve -count=1 -race -v ./...
 
 # Plugin JS model & sanitization tests
 node plugin/test/test_model.mjs

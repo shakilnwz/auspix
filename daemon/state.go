@@ -17,9 +17,12 @@ import (
 const (
 	StatusDisconnected     = "disconnected"
 	StatusConnecting       = "connecting"
+	StatusWaiting          = "waiting"
 	StatusAwaitingApproval = "awaiting_approval"
 	StatusConnected        = "connected"
 	StatusError            = "error"
+
+	ModeWeb = "web"
 )
 
 // Paths holds resolved XDG state and config locations for Auspix.
@@ -44,10 +47,13 @@ type State struct {
 	Channels    uint8  `json:"channels"`
 	PrevSink    string `json:"prevSink"`
 	ModuleID    string `json:"moduleId"`
-	PrevSource  string `json:"prevSource"`
-	MicModuleID string `json:"micModuleId"`
-	PID         int    `json:"pid"`
-	UpdatedAt   string `json:"updatedAt"`
+	PrevSource  string   `json:"prevSource"`
+	MicModuleID string   `json:"micModuleId"`
+	WebURL      string   `json:"webUrl,omitempty"`
+	WebPin      string   `json:"webPin,omitempty"`
+	WebQR       []string `json:"webQr,omitempty"`
+	PID         int      `json:"pid"`
+	UpdatedAt   string   `json:"updatedAt"`
 }
 
 // Config remembers the user's last connection preferences, client identity, and saved Wi-Fi PINs.
@@ -56,6 +62,7 @@ type Config struct {
 	LastDirection string            `json:"lastDirection"`
 	LastWifiHost  string            `json:"lastWifiHost"`
 	LastPort      int               `json:"lastPort"`
+	LastWebPort   int               `json:"lastWebPort,omitempty"`
 	LastUSBSerial string            `json:"lastUsbSerial"`
 	ClientID      string            `json:"clientId"`
 	ClientName    string            `json:"clientName"`
@@ -102,6 +109,7 @@ func defaultConfig() Config {
 	return Config{
 		LastDirection: DirectionSpeaker,
 		LastPort:      DefaultPort,
+		LastWebPort:   DefaultWebPort,
 		SavedPins:     make(map[string]string),
 	}
 }
@@ -162,7 +170,8 @@ func WriteState(paths Paths, st State) error {
 		return err
 	}
 	b = append(b, '\n')
-	return WriteFileAtomic(paths.StateFile, b, 0o644)
+	// Use 0600 because state.json can contain an active web session PIN.
+	return WriteFileAtomic(paths.StateFile, b, 0o600)
 }
 
 // ReadState reads the raw persisted state, returning a clean disconnected default if missing.
@@ -226,7 +235,7 @@ func RemovePID(paths Paths) {
 // ReadLiveState reads state.json and reconciles stale active states if the daemon PID died.
 func ReadLiveState(paths Paths) State {
 	st := ReadState(paths)
-	if st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusAwaitingApproval {
+	if st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusWaiting || st.Status == StatusAwaitingApproval {
 		pid := st.PID
 		if pid <= 0 {
 			pid = ReadPID(paths)
@@ -242,6 +251,9 @@ func ReadLiveState(paths Paths) State {
 			st.PrevSink = ""
 			st.MicModuleID = ""
 			st.PrevSource = ""
+			st.WebURL = ""
+			st.WebPin = ""
+			st.WebQR = nil
 			st.Error = ""
 			_ = WriteState(paths, st)
 			RemovePID(paths)
@@ -268,6 +280,9 @@ func ReadConfig(paths Paths) Config {
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
 	}
+	if cfg.LastWebPort <= 0 || cfg.LastWebPort > 65535 {
+		cfg.LastWebPort = DefaultWebPort
+	}
 	if cfg.SavedPins == nil {
 		cfg.SavedPins = make(map[string]string)
 	}
@@ -283,6 +298,9 @@ func WriteConfig(paths Paths, cfg Config) error {
 	}
 	if cfg.LastPort <= 0 || cfg.LastPort > 65535 {
 		cfg.LastPort = DefaultPort
+	}
+	if cfg.LastWebPort <= 0 || cfg.LastWebPort > 65535 {
+		cfg.LastWebPort = DefaultWebPort
 	}
 	if cfg.SavedPins == nil {
 		cfg.SavedPins = make(map[string]string)

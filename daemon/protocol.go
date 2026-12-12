@@ -13,6 +13,7 @@ import (
 
 const (
 	DefaultPort            = 48210
+	DefaultWebPort         = 48211
 	SampleRate      uint32 = 48000
 	Channels        uint8  = 2
 	MicChannels     uint8  = 1

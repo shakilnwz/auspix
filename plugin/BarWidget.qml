@@ -39,6 +39,9 @@ BarWidget {
         error: previewStatus === "error" ? Model.sanitizeText(previewTarget || "Connection failed", 160) : "",
         sampleRate: 48000,
         channels: 2,
+        webUrl: previewMode === "web" ? "http://192.168.0.10:48211" : "",
+        webPin: previewMode === "web" ? "482913" : "",
+        webQr: [],
         pid: 1
       }
     }
@@ -47,8 +50,9 @@ BarWidget {
 
   readonly property bool isConnected: auspixState.status === "connected"
   readonly property bool isConnecting: auspixState.status === "connecting"
+  readonly property bool isWaiting: auspixState.status === "waiting"
   readonly property bool isAwaitingApproval: auspixState.status === "awaiting_approval"
-  readonly property bool isSessionActive: isConnected || isConnecting || isAwaitingApproval
+  readonly property bool isSessionActive: isConnected || isConnecting || isWaiting || isAwaitingApproval
   readonly property bool hasError: auspixState.status === "error" || localError !== ""
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
@@ -121,6 +125,21 @@ BarWidget {
     }
   }
 
+  Process {
+    id: copyProc
+    running: false
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.localError = ""
+        root.localNotice = strings.t("notice.urlCopied")
+        noticeTimer.restart()
+      } else {
+        root.localError = "Failed to copy URL (wl-copy)"
+      }
+      root.syncPanel()
+    }
+  }
+
   function refreshScan() {
     if (!scanProc.running) scanProc.running = true
     stateFile.reread()
@@ -166,6 +185,10 @@ BarWidget {
   }
 
   function setDirection(dir) {
+    if (root.isSessionActive && root.auspixState.mode === "web") {
+      syncPanel()
+      return
+    }
     var nextDir = Model.normalizeDirection(dir)
     if (root.selectedDirection === nextDir && !root.isConnected) return
     root.selectedDirection = nextDir
@@ -188,6 +211,17 @@ BarWidget {
 
   function disconnectAudio() {
     runAuspix("disconnect", ["disconnect"])
+  }
+
+  function startWebServer() {
+    runAuspix("serve", ["serve"])
+  }
+
+  function copyWebUrl(rawUrl) {
+    var clean = Model.sanitizeWebUrl(rawUrl)
+    if (!clean || copyProc.running) return
+    copyProc.command = ["wl-copy", "--", clean]
+    copyProc.running = true
   }
 
   function installApk(serial) {
@@ -242,15 +276,25 @@ BarWidget {
     if (root.isConnected || root.isAwaitingApproval) {
       return root.auspixState.direction === "mic" ? "\u{F036C}" : "\u{F101E}"
     }
+    if (root.isWaiting) {
+      return "\u{F059F}"
+    }
     return "\u{F0952}"
   }
 
   function buildTooltip() {
     var st = root.auspixState
     var label = Model.sanitizeText(st.deviceName || st.target || "", 60)
-    var modeLabel = st.mode === "wifi" ? strings.t("mode.wifi") : strings.t("mode.usb")
+    var modeLabel = st.mode === "web"
+      ? strings.t("mode.web")
+      : (st.mode === "wifi" ? strings.t("mode.wifi") : strings.t("mode.usb"))
     if (st.status === "connected") {
       return strings.t("tooltip.connected").arg(routeLabel(st.direction)).arg(label || modeLabel).arg(modeLabel)
+    }
+    if (st.status === "waiting") {
+      var waitUrl = st.webUrl || label || modeLabel
+      var waitPin = st.webPin ? (st.webPin.slice(0, 3) + " " + st.webPin.slice(3)) : ""
+      return strings.t("tooltip.waiting").arg(waitUrl).arg(waitPin)
     }
     if (st.status === "awaiting_approval") {
       return strings.t("tooltip.awaitingApproval").arg(label || modeLabel)
@@ -292,7 +336,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.barIconGlyph()
-    active: root.isConnected || root.isAwaitingApproval || root.hasError
+    active: root.isConnected || root.isAwaitingApproval || root.isWaiting || root.hasError
     dimmed: !root.isSessionActive && !root.hasError
     tooltipText: root.buildTooltip()
     onPressed: function(mouseButton) {

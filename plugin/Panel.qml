@@ -28,8 +28,9 @@ Panel {
 
   readonly property bool isConnected: auspixState.status === "connected"
   readonly property bool isConnecting: auspixState.status === "connecting"
+  readonly property bool isWaiting: auspixState.status === "waiting"
   readonly property bool isAwaitingApproval: auspixState.status === "awaiting_approval"
-  readonly property bool isSessionActive: isConnected || isConnecting || isAwaitingApproval
+  readonly property bool isSessionActive: isConnected || isConnecting || isWaiting || isAwaitingApproval
   readonly property bool hasError: auspixState.status === "error" || localError !== ""
   readonly property string activeErrorText: localError !== "" ? localError : (auspixState.error || "")
   readonly property string firstReadyUsbSerial: {
@@ -77,6 +78,7 @@ Panel {
 
   function statusSummaryText() {
     if (isConnected) return strings.t("status.connected")
+    if (isWaiting) return strings.t("status.waiting")
     if (isAwaitingApproval) return strings.t("status.awaitingApproval")
     if (isConnecting) return strings.t("status.connecting")
     if (hasError) return strings.t("status.error")
@@ -84,11 +86,19 @@ Panel {
   }
 
   function formatSpecText() {
+    if (isWaiting) return strings.t("status.waiting")
     if (isAwaitingApproval) return strings.t("status.awaitingApproval")
     var khz = Commons.I18n.formatNumber(Math.round((auspixState.sampleRate || 48000) / 1000))
+    if (auspixState.mode === "web") return strings.t("format.webSpeaker").arg(khz)
     if (auspixState.direction === "mic") return strings.t("format.mic").arg(khz)
     if (auspixState.direction === "both") return strings.t("format.both").arg(khz)
     return strings.t("format.speaker").arg(khz)
+  }
+
+  function formattedWebPin() {
+    var pin = String(auspixState.webPin || "")
+    if (pin.length === 6) return pin.slice(0, 3) + " " + pin.slice(3)
+    return pin
   }
 
   function quickToggle() {
@@ -176,7 +186,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: root.statusSummaryText()
-                color: root.hasError ? root.urgent : ((root.isConnected || root.isAwaitingApproval) ? root.accent : root.dim)
+                color: root.hasError ? root.urgent : ((root.isConnected || root.isWaiting || root.isAwaitingApproval) ? root.accent : root.dim)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -218,7 +228,7 @@ Panel {
             padding: Style.space(10)
             radius: Style.cornerRadius
             color: Style.normalFillFor(root.foreground, root.accent)
-            borderSpec: Border.controlSpec((root.isConnected || root.isAwaitingApproval) ? "selected" : "normal", root.foreground, root.accent)
+            borderSpec: Border.controlSpec((root.isConnected || root.isWaiting || root.isAwaitingApproval) ? "selected" : "normal", root.foreground, root.accent)
             implicitHeight: statusCardCol.implicitHeight + contentTopInset + contentBottomInset
 
             Column {
@@ -244,10 +254,12 @@ Panel {
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: root.auspixState.direction === "mic"
-                      ? "\u{F036C}"
-                      : (root.auspixState.mode === "wifi" ? "\u{F0815}" : "\u{F0553}")
-                    color: (root.isConnected || root.isAwaitingApproval) ? root.accent : root.foreground
+                    text: root.auspixState.mode === "web"
+                      ? "\u{F059F}"
+                      : (root.auspixState.direction === "mic"
+                        ? "\u{F036C}"
+                        : (root.auspixState.mode === "wifi" ? "\u{F0815}" : "\u{F0553}"))
+                    color: (root.isConnected || root.isWaiting || root.isAwaitingApproval) ? root.accent : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.icon
                   }
@@ -260,7 +272,7 @@ Panel {
                       width: parent.width
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
-                      text: root.auspixState.deviceName || root.auspixState.target || strings.t("mode.usb")
+                      text: root.auspixState.deviceName || root.auspixState.webUrl || root.auspixState.target || strings.t("mode.usb")
                       color: root.foreground
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.body
@@ -272,7 +284,7 @@ Panel {
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
                       text: root.formatSpecText()
-                      color: root.isAwaitingApproval ? root.accent : root.dim
+                      color: (root.isWaiting || root.isAwaitingApproval) ? root.accent : root.dim
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -284,14 +296,121 @@ Panel {
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
                   visible: root.isSessionActive
-                  text: strings.t("action.disconnect")
+                  text: root.auspixState.mode === "web" ? strings.t("action.stopWeb") : strings.t("action.disconnect")
                   bordered: true
-                  enabled: !root.actionBusy || root.isAwaitingApproval
+                  enabled: !root.actionBusy || root.isAwaitingApproval || root.isWaiting
                   foreground: root.foreground
                   accent: root.accent
                   fontFamily: root.fontFamily
                   fontSize: Style.font.bodySmall
                   onClicked: if (root.hostWidget) root.hostWidget.disconnectAudio()
+                }
+              }
+
+              Column {
+                width: parent.width
+                visible: root.auspixState.mode === "web" && (root.isWaiting || root.isConnected)
+                spacing: Style.space(6)
+
+                Rectangle {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: root.isWaiting && root.auspixState.webQr && root.auspixState.webQr.length > 0
+                  width: 136
+                  height: 136
+                  radius: Style.cornerRadius
+                  color: "#FFFFFF"
+
+                  Canvas {
+                    id: qrCanvas
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    onPaint: {
+                      var ctx = getContext("2d")
+                      ctx.fillStyle = "#FFFFFF"
+                      ctx.fillRect(0, 0, width, height)
+                      var rows = root.auspixState.webQr || []
+                      var n = rows.length
+                      if (n === 0) return
+                      var cell = Math.floor(Math.min(width, height) / n)
+                      if (cell < 1) cell = 1
+                      var ox = Math.floor((width - cell * n) / 2)
+                      var oy = Math.floor((height - cell * n) / 2)
+                      ctx.fillStyle = "#111111"
+                      for (var r = 0; r < n; r++) {
+                        var row = rows[r]
+                        for (var c = 0; c < n; c++) {
+                          if (row.charAt(c) === "1") {
+                            ctx.fillRect(ox + c * cell, oy + r * cell, cell, cell)
+                          }
+                        }
+                      }
+                    }
+                    Component.onCompleted: requestPaint()
+                    Connections {
+                      target: root
+                      function onAuspixStateChanged() { qrCanvas.requestPaint() }
+                    }
+                  }
+                }
+
+                Item {
+                  width: parent.width
+                  visible: root.auspixState.webUrl !== ""
+                  height: Math.max(webUrlMeta.implicitHeight, copyUrlBtn.implicitHeight)
+
+                  Column {
+                    id: webUrlMeta
+                    anchors.left: parent.left
+                    anchors.right: copyUrlBtn.left
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(1)
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      elide: Text.ElideMiddle
+                      text: root.auspixState.webUrl
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    Text {
+                      width: parent.width
+                      visible: root.auspixState.webPin !== ""
+                      textFormat: Text.PlainText
+                      text: strings.t("web.pinLabel").arg(root.formattedWebPin())
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+                  }
+
+                  Button {
+                    id: copyUrlBtn
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("action.copyUrl")
+                    bordered: true
+                    foreground: root.foreground
+                    accent: root.accent
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    onClicked: if (root.hostWidget) root.hostWidget.copyWebUrl(root.auspixState.webUrl)
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  visible: root.isWaiting
+                  textFormat: Text.PlainText
+                  wrapMode: Text.WordWrap
+                  text: strings.t("web.activeHint")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
                 }
               }
 
@@ -335,6 +454,8 @@ Panel {
           ButtonGroup {
             width: parent.width
             focusable: false
+            enabled: !(root.isSessionActive && root.auspixState.mode === "web")
+            opacity: enabled ? 1.0 : 0.45
             foreground: root.foreground
             background: root.background
             accent: root.accent
@@ -347,7 +468,9 @@ Panel {
               { value: "both", label: strings.t("route.both"), icon: "\u{F02CE}" }
             ]
             onChanged: function(val) {
-              if (!root.actionBusy && root.hostWidget) root.hostWidget.setDirection(val)
+              if (!root.actionBusy && !(root.isSessionActive && root.auspixState.mode === "web") && root.hostWidget) {
+                root.hostWidget.setDirection(val)
+              }
             }
           }
 
@@ -582,6 +705,46 @@ Panel {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             text: strings.t("wifi.hint")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          PanelSeparator {
+            width: parent.width
+            visible: root.scanData.webSupported && !(root.isSessionActive && root.auspixState.mode === "web")
+            foreground: root.foreground
+          }
+
+          // Web Speaker (Browser) section
+          PanelSectionHeader {
+            width: parent.width
+            visible: root.scanData.webSupported && !(root.isSessionActive && root.auspixState.mode === "web")
+            text: strings.t("section.web")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Button {
+            width: parent.width
+            visible: root.scanData.webSupported && !(root.isSessionActive && root.auspixState.mode === "web")
+            text: strings.t("action.startWeb")
+            iconText: "\u{F059F}"
+            bordered: true
+            enabled: !root.actionBusy
+            foreground: root.foreground
+            accent: root.accent
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            onClicked: if (root.hostWidget) root.hostWidget.startWebServer()
+          }
+
+          Text {
+            width: parent.width
+            visible: root.scanData.webSupported && !(root.isSessionActive && root.auspixState.mode === "web")
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            text: strings.t("web.hint")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

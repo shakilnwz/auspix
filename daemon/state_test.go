@@ -106,3 +106,55 @@ func TestReadLiveStateReconcilesDeadPIDIncludingAwaitingApproval(t *testing.T) {
 		t.Fatalf("expected stale PID file to be removed")
 	}
 }
+
+func TestReadLiveStateReconcilesDeadPIDWaitingAndWebFields(t *testing.T) {
+	paths := tempPaths(t)
+
+	myPID := os.Getpid()
+	if err := WritePID(paths, myPID); err != nil {
+		t.Fatalf("WritePID: %v", err)
+	}
+	qr := []string{"101", "010", "101"}
+	if err := WriteState(paths, State{
+		Status:    StatusWaiting,
+		Mode:      ModeWeb,
+		Direction: DirectionSpeaker,
+		Target:    "192.168.0.10:48211",
+		WebURL:    "http://192.168.0.10:48211",
+		WebPin:    "482913",
+		WebQR:     qr,
+		PID:       myPID,
+	}); err != nil {
+		t.Fatalf("WriteState: %v", err)
+	}
+
+	info, err := os.Stat(paths.StateFile)
+	if err != nil {
+		t.Fatalf("stat state file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("state.json perm = %o, want 0600", info.Mode().Perm())
+	}
+
+	live := ReadLiveState(paths)
+	if live.Status != StatusWaiting || live.Mode != ModeWeb || live.WebURL != "http://192.168.0.10:48211" || live.WebPin != "482913" || len(live.WebQR) != 3 {
+		t.Fatalf("unexpected live web state: %+v", live)
+	}
+
+	deadPID := 99999999
+	for IsProcessAlive(deadPID) {
+		deadPID++
+	}
+	if err := WritePID(paths, deadPID); err != nil {
+		t.Fatalf("WritePID dead: %v", err)
+	}
+	live.PID = deadPID
+	if err := WriteState(paths, live); err != nil {
+		t.Fatalf("WriteState dead: %v", err)
+	}
+
+	reconciled := ReadLiveState(paths)
+	if reconciled.Status != StatusDisconnected || reconciled.WebURL != "" || reconciled.WebPin != "" || len(reconciled.WebQR) != 0 {
+		t.Fatalf("expected reconciled state with cleared web fields, got: %+v", reconciled)
+	}
+}

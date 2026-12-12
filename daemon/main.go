@@ -17,16 +17,32 @@ import (
 )
 
 type scanResult struct {
-	USB       []USBDevice  `json:"usb"`
-	Wifi      []WifiDevice `json:"wifi"`
-	Config    Config       `json:"config"`
-	State     State        `json:"state"`
-	LocalIP   string       `json:"localIp"`
-	ADBError  string       `json:"adbError,omitempty"`
-	APKExists bool         `json:"apkExists"`
+	USB          []USBDevice  `json:"usb"`
+	Wifi         []WifiDevice `json:"wifi"`
+	Config       Config       `json:"config"`
+	State        State        `json:"state"`
+	LocalIP      string       `json:"localIp"`
+	ADBError     string       `json:"adbError,omitempty"`
+	APKExists    bool         `json:"apkExists"`
+	WebSupported bool         `json:"webSupported"`
 }
 
 func printUsage() {
+	if webServeSupported {
+		fmt.Fprint(os.Stderr, `auspix - stream audio between Omarchy and an Android device or browser
+
+Usage:
+  auspix connect --usb [serial] [--direction speaker|mic|both] [--port 48210] [--no-wait]
+  auspix connect --wifi <host[:port]> [--pin 123456] [--direction speaker|mic|both] [--port 48210] [--no-wait]
+  auspix connect --last [--pin 123456] [--direction speaker|mic|both] [--no-wait]
+  auspix serve [--port 48211] [--pin 123456] [--no-wait]
+  auspix disconnect
+  auspix status [--json]
+  auspix scan [--json]
+  auspix install-apk [--serial <id>] [path-to-apk]
+`)
+		return
+	}
 	fmt.Fprint(os.Stderr, `auspix - stream audio between Omarchy and an Android device
 
 Usage:
@@ -62,6 +78,8 @@ func runCLI(args []string) int {
 		return 0
 	case "connect":
 		return cmdConnect(paths, args[1:])
+	case "serve":
+		return cmdServe(paths, args[1:])
 	case "disconnect":
 		return cmdDisconnect(paths)
 	case "status":
@@ -128,7 +146,20 @@ func cmdConnect(paths Paths, args []string) int {
 
 	switch {
 	case *useLast:
-		if cfg.LastMode == "wifi" && cfg.LastWifiHost != "" {
+		if cfg.LastMode == ModeWeb && webServeSupported {
+			if strings.TrimSpace(*directionFlag) != "" && resolvedDirection != DirectionSpeaker {
+				fmt.Fprintln(os.Stderr, "web speaker supports speaker direction only")
+				return 1
+			}
+			webPort := cfg.LastWebPort
+			if *port > 0 {
+				webPort = *port
+			}
+			if webPort <= 0 || webPort > 65535 {
+				webPort = DefaultWebPort
+			}
+			return startServe(paths, webPort, resolvedPin, *noWait)
+		} else if cfg.LastMode == "wifi" && cfg.LastWifiHost != "" {
 			mode = "wifi"
 			target = cfg.LastWifiHost
 		} else if cfg.LastMode == "usb" {
@@ -176,25 +207,6 @@ func cmdConnect(paths Paths, args []string) int {
 		return 1
 	}
 
-	stopExistingDaemon(paths)
-
-	if err := os.MkdirAll(paths.StateDir, 0o755); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	logFile, err := os.OpenFile(paths.LogFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer logFile.Close()
-
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-
 	daemonArgs := []string{"_daemon", "--mode", mode, "--direction", resolvedDirection, "--port", strconv.Itoa(resolvedPort)}
 	if serial != "" {
 		daemonArgs = append(daemonArgs, "--serial", serial)
@@ -206,26 +218,18 @@ func cmdConnect(paths Paths, args []string) int {
 		daemonArgs = append(daemonArgs, "--pin", resolvedPin)
 	}
 
-	_ = WriteState(paths, State{
+	childPID, err := spawnDetachedDaemon(paths, State{
 		Status:     StatusConnecting,
 		Mode:       mode,
 		Direction:  resolvedDirection,
 		Target:     firstNonEmpty(target, serial),
 		SampleRate: SampleRate,
 		Channels:   Channels,
-	})
-
-	cmd := exec.Command(exe, daemonArgs...)
-	cmd.Stdin = nil
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		writeErrorState(paths, mode, firstNonEmpty(target, serial), resolvedDirection, fmt.Errorf("start auspix daemon: %w", err))
+	}, daemonArgs)
+	if err != nil {
+		writeErrorState(paths, mode, firstNonEmpty(target, serial), resolvedDirection, err)
 		return 1
 	}
-	childPID := cmd.Process.Pid
-	_ = cmd.Process.Release()
 
 	if *noWait {
 		return 0
@@ -259,6 +263,38 @@ func cmdConnect(paths Paths, args []string) int {
 	return 1
 }
 
+func spawnDetachedDaemon(paths Paths, initialState State, daemonArgs []string) (int, error) {
+	stopExistingDaemon(paths)
+
+	if err := os.MkdirAll(paths.StateDir, 0o755); err != nil {
+		return 0, err
+	}
+	logFile, err := os.OpenFile(paths.LogFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	defer logFile.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, err
+	}
+
+	_ = WriteState(paths, initialState)
+
+	cmd := exec.Command(exe, daemonArgs...)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start auspix daemon: %w", err)
+	}
+	childPID := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	return childPID, nil
+}
+
 func stopExistingDaemon(paths Paths) {
 	pid := ReadPID(paths)
 	if pid <= 0 {
@@ -281,7 +317,7 @@ func stopExistingDaemon(paths Paths) {
 	}
 
 	st := ReadState(paths)
-	if pid > 0 || st.ModuleID != "" || st.MicModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusAwaitingApproval {
+	if pid > 0 || st.ModuleID != "" || st.MicModuleID != "" || st.Status == StatusConnected || st.Status == StatusConnecting || st.Status == StatusWaiting || st.Status == StatusAwaitingApproval {
 		audio := NewAudioSession()
 		audio.PrevSink = st.PrevSink
 		audio.ModuleID = st.ModuleID
@@ -322,6 +358,8 @@ func cmdStatus(paths Paths, args []string) int {
 	switch st.Status {
 	case StatusConnected:
 		fmt.Printf("connected (%s, %s): %s\n", st.Mode, st.Direction, firstNonEmpty(st.DeviceName, st.Target))
+	case StatusWaiting:
+		fmt.Printf("waiting (%s, %s): %s (PIN: %s)\n", st.Mode, st.Direction, firstNonEmpty(st.WebURL, st.Target), st.WebPin)
 	case StatusAwaitingApproval:
 		fmt.Printf("awaiting approval on %s\n", firstNonEmpty(st.DeviceName, st.Target))
 	case StatusError:
@@ -368,12 +406,13 @@ func cmdScan(paths Paths, args []string) int {
 	}
 
 	res := scanResult{
-		USB:       usbDevs,
-		Wifi:      wifi,
-		Config:    ReadConfig(paths),
-		State:     ReadLiveState(paths),
-		LocalIP:   LocalIPv4(),
-		APKExists: findAPKPath("") != "",
+		USB:          usbDevs,
+		Wifi:         wifi,
+		Config:       ReadConfig(paths),
+		State:        ReadLiveState(paths),
+		LocalIP:      LocalIPv4(),
+		APKExists:    findAPKPath("") != "",
+		WebSupported: webServeSupported,
 	}
 	if adbErr != nil {
 		res.ADBError = adbErr.Error()
@@ -462,7 +501,7 @@ func cmdInstallAPK(args []string) int {
 func cmdInternalDaemon(paths Paths, args []string) int {
 	fs := flag.NewFlagSet("_daemon", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	mode := fs.String("mode", "", "usb or wifi")
+	mode := fs.String("mode", "", "usb, wifi, or web")
 	direction := fs.String("direction", DirectionSpeaker, "speaker, mic, or both")
 	serial := fs.String("serial", "", "adb serial")
 	target := fs.String("target", "", "wifi host")
@@ -470,6 +509,9 @@ func cmdInternalDaemon(paths Paths, args []string) int {
 	port := fs.Int("port", DefaultPort, "tcp port")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+	if *mode == ModeWeb {
+		return RunWebDaemon(paths, *pin, *port)
 	}
 	return RunDaemon(paths, *mode, *target, *serial, *direction, *pin, *port)
 }

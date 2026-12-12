@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8");
 const Model = new Function(
-  source + "; return { normalizeDirection, sanitizeText, validatePin, extractHost, defaultState, parseState, parseScan, validateWifiHost };"
+  source + "; return { normalizeDirection, sanitizeText, sanitizeWebUrl, sanitizeWebQr, validatePin, extractHost, defaultState, parseState, parseScan, validateWifiHost };"
 )();
 
 test("normalizeDirection handles valid and invalid directions", () => {
@@ -106,7 +107,8 @@ test("parseScan bounds collection sizes, sanitizes labels, and filters savedPins
         "192.168.0.106": "badpin"
       }
     },
-    apkExists: true
+    apkExists: true,
+    webSupported: true
   }));
 
   assert.equal(scan.usb.length, 16);
@@ -115,9 +117,14 @@ test("parseScan bounds collection sizes, sanitizes labels, and filters savedPins
   assert.equal(scan.wifi.length, 1);
   assert.equal(scan.wifi[0].name.includes("<"), false);
   assert.equal(scan.apkExists, true);
+  assert.equal(scan.webSupported, true);
   assert.equal(scan.lastWifiHost, "192.168.0.105");
   assert.equal(scan.lastDirection, "mic");
   assert.deepEqual(scan.savedPins, { "192.168.0.105": "482913" });
+
+  assert.equal(Model.parseScan(JSON.stringify({ webSupported: false })).webSupported, false);
+  assert.equal(Model.parseScan(JSON.stringify({})).webSupported, false);
+  assert.equal(Model.parseScan("").webSupported, false);
 });
 
 test("validateWifiHost accepts valid IPs/hosts and rejects unsafe strings", () => {
@@ -137,5 +144,65 @@ test("validateWifiHost accepts valid IPs/hosts and rejects unsafe strings", () =
 
   for (const bad of ["", "   ", "192.168.0.1;rm", "192.168.0.1:0", "192.168.0.1:70000", "bad host", "-bad", "a/b"]) {
     assert.equal(Model.validateWifiHost(bad).valid, false, `Expected invalid for ${bad}`);
+  }
+});
+
+test("parseState validates web mode, waiting status, webUrl, webPin, and webQr", () => {
+  const validQr = Array.from({ length: 29 }, (_, r) =>
+    Array.from({ length: 29 }, (_, c) => ((r + c) % 2 === 0 ? "1" : "0")).join("")
+  );
+
+  const waiting = Model.parseState(JSON.stringify({
+    status: "waiting",
+    mode: "web",
+    direction: "speaker",
+    target: "192.168.0.10:48211",
+    webUrl: "http://192.168.0.10:48211",
+    webPin: "482 913",
+    webQr: validQr,
+    pid: 42
+  }));
+
+  assert.equal(waiting.status, "waiting");
+  assert.equal(waiting.mode, "web");
+  assert.equal(waiting.webUrl, "http://192.168.0.10:48211");
+  assert.equal(waiting.webPin, "482913");
+  assert.equal(waiting.webQr.length, 29);
+
+  // Reject unsafe URLs, malformed PINs, and invalid/non-square QR matrices.
+  const bad = Model.parseState(JSON.stringify({
+    status: "waiting",
+    mode: "web",
+    webUrl: "javascript:alert(1)",
+    webPin: "12ab56",
+    webQr: ["101", "010", "101"]
+  }));
+  assert.equal(bad.webUrl, "");
+  assert.equal(bad.webPin, "");
+  assert.deepEqual(bad.webQr, []);
+
+  assert.equal(Model.sanitizeWebUrl('http://192.168.0.10:48211/<script>'), "");
+  assert.equal(Model.sanitizeWebUrl("ftp://192.168.0.10:48211"), "");
+  assert.deepEqual(Model.sanitizeWebQr(Array.from({ length: 21 }, () => "1".repeat(20))), []);
+  assert.deepEqual(Model.sanitizeWebQr(Array.from({ length: 21 }, () => "x".repeat(21))), []);
+});
+
+test("web UI hmacSha256Hex matches Node crypto HMAC-SHA256", () => {
+  const html = readFileSync(new URL("../../daemon/web/index.html", import.meta.url), "utf8");
+  const start = html.indexOf("var SHA256_K = [");
+  const end = html.indexOf("var hostLabel =");
+  assert.ok(start !== -1 && end > start, "Could not locate SHA-256 / HMAC block in index.html");
+
+  const hmacFn = new Function(html.slice(start, end) + "; return hmacSha256Hex;")();
+  const vectors = [
+    ["482913", "0123456789abcdef0123456789abcdef"],
+    ["000000", "deadbeefcafebabe1122334455667788"],
+    ["999999", "a".repeat(64)],
+    ["" + "123456", "utf8-\u2713-nonce"]
+  ];
+
+  for (const [pin, nonce] of vectors) {
+    const expected = createHmac("sha256", pin).update(nonce, "utf8").digest("hex");
+    assert.equal(hmacFn(pin, nonce), expected, `HMAC mismatch for pin=${pin} nonce=${nonce}`);
   }
 });
