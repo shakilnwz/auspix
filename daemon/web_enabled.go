@@ -1,5 +1,3 @@
-//go:build webserve
-
 package main
 
 import (

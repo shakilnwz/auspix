@@ -20,6 +20,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.transition.TransitionManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -44,40 +45,59 @@ class MainActivity : Activity() {
 
     private lateinit var pairingStore: PairingStore
     private lateinit var settingsStore: SettingsStore
+    private lateinit var rootContainer: LinearLayout
 
+    // Header
+    private lateinit var headerSubtitle: TextView
+    private lateinit var statusPill: LinearLayout
+    private lateinit var statusPillDrawable: GradientDrawable
+    private lateinit var statusDot: View
+    private lateinit var statusDotDrawable: GradientDrawable
+    private lateinit var statusPillText: TextView
+
+    // Pending approval banner
     private lateinit var approvalCard: LinearLayout
     private lateinit var approvalBodyText: TextView
-    private lateinit var approveButton: Button
-    private lateinit var denyButton: Button
 
-    // Now Playing / Media Control card
-    private lateinit var mediaCard: LinearLayout
+    // State 1: Setup / Waiting group
+    private lateinit var setupGroup: LinearLayout
+    private lateinit var addressText: TextView
+    private lateinit var pinText: TextView
+    private lateinit var trustedText: TextView
+    private lateinit var forgetTrustedButton: Button
+    private lateinit var micWarningRow: LinearLayout
+    private lateinit var primaryActionButton: Button
+    private lateinit var primaryActionDrawable: GradientDrawable
+    private lateinit var errorBannerText: TextView
+
+    // State 2: Connected / Now Playing group
+    private lateinit var connectedGroup: LinearLayout
     private lateinit var mediaPlayerText: TextView
+    private lateinit var audioSpecBadge: TextView
     private lateinit var mediaTitleText: TextView
     private lateinit var mediaArtistText: TextView
     private lateinit var seekSection: LinearLayout
     private lateinit var seekBar: SeekBar
     private lateinit var posTimeText: TextView
     private lateinit var durTimeText: TextView
-    private lateinit var rewindButton: Button
     private lateinit var prevButton: Button
     private lateinit var playPauseButton: Button
     private lateinit var nextButton: Button
+    private lateinit var seekJumpRow: LinearLayout
+    private lateinit var rewindButton: Button
     private lateinit var forwardButton: Button
+    private lateinit var quickActionRow: LinearLayout
+    private lateinit var quickLoudspeakerBtn: Button
+    private lateinit var quickLoudspeakerDrawable: GradientDrawable
+    private lateinit var quickEqBtn: Button
 
-    // Connection / Security card
-    private lateinit var statusDot: View
-    private lateinit var statusDotDrawable: GradientDrawable
-    private lateinit var statusText: TextView
-    private lateinit var addressText: TextView
-    private lateinit var pinText: TextView
-    private lateinit var trustedText: TextView
-    private lateinit var forgetTrustedButton: Button
-    private lateinit var formatText: TextView
-    private lateinit var micPermText: TextView
-    private lateinit var grantMicButton: Button
-
-    // Audio & Controls settings card
+    // Collapsible Settings accordion
+    private lateinit var settingsHeaderTitle: TextView
+    private lateinit var settingsHeaderMeta: TextView
+    private lateinit var settingsChevron: TextView
+    private lateinit var settingsBody: LinearLayout
+    private lateinit var connectedInfoBlock: LinearLayout
+    private lateinit var connectedInfoText: TextView
     private lateinit var loudspeakerSwitch: Switch
     private lateinit var loudspeakerDescText: TextView
     private lateinit var lowLatencySwitch: Switch
@@ -85,21 +105,30 @@ class MainActivity : Activity() {
     private lateinit var showSeekSwitch: Switch
     private lateinit var eqButton: Button
 
-    private lateinit var toggleButton: Button
-    private lateinit var toggleButtonDrawable: GradientDrawable
+    // Bottom Disconnect button (shown while connected)
+    private lateinit var disconnectButton: Button
 
     private var activePendingRequestId: String? = null
     private var latestMedia: RemoteMediaState = RemoteMediaState()
     private var userSeeking = false
     private var suppressSwitchCallbacks = false
+    private var settingsExpanded = false
     private var networkCallbackRegistered = false
+    private var hasSystemEqualizer = false
 
-    private var accentColor: Int = Color.parseColor("#FFD60A")
-    private var textColor: Int = Color.WHITE
-    private var dimColor: Int = Color.parseColor("#9BA3B0")
-    private var cardBgColor: Int = Color.parseColor("#1D2026")
-    private var cardBorderColor: Int = Color.parseColor("#2E333D")
+    // Unified Auspix palette (prioritizing Android dark gold / light blue)
     private var darkMode: Boolean = true
+    private var bgColor: Int = 0
+    private var cardBgColor: Int = 0
+    private var elevatedColor: Int = 0
+    private var cardBorderColor: Int = 0
+    private var textColor: Int = 0
+    private var dimColor: Int = 0
+    private var accentColor: Int = 0
+    private var accentInkColor: Int = 0
+    private var liveColor: Int = 0
+    private var warnColor: Int = 0
+    private var dangerColor: Int = 0
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val progressTicker = object : Runnable {
@@ -111,17 +140,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private val stateListener: (SpeakerState) -> Unit = { st ->
-        renderState(st)
-    }
-
-    private val approvalListener: (PendingApproval?) -> Unit = { pending ->
-        renderPendingApproval(pending)
-    }
-
-    private val mediaListener: (RemoteMediaState) -> Unit = { media ->
-        latestMedia = media
-        renderMediaState(media)
+    private val stateListener: (SpeakerState) -> Unit = { st -> renderState(st) }
+    private val approvalListener: (PendingApproval?) -> Unit = { p -> renderPendingApproval(p) }
+    private val mediaListener: (RemoteMediaState) -> Unit = { m ->
+        latestMedia = m
+        renderMediaState(m)
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -142,34 +165,26 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         pairingStore = PairingStore(this)
         settingsStore = SettingsStore(this)
+        hasSystemEqualizer = buildEqualizerIntent().resolveActivity(packageManager) != null
 
-        val nightFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        darkMode = nightFlags != Configuration.UI_MODE_NIGHT_NO
-
-        val bgColor = if (darkMode) Color.parseColor("#121418") else Color.parseColor("#F5F6F8")
-        cardBgColor = if (darkMode) Color.parseColor("#1B1E24") else Color.WHITE
-        cardBorderColor = if (darkMode) Color.parseColor("#2D323B") else Color.parseColor("#DCDFE6")
-        textColor = if (darkMode) Color.parseColor("#F2F4F8") else Color.parseColor("#14161A")
-        dimColor = if (darkMode) Color.parseColor("#9AA3B2") else Color.parseColor("#5C6470")
-        accentColor = if (darkMode) Color.parseColor("#FFD60A") else Color.parseColor("#1E66F5")
+        initPalette()
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(bgColor)
             isFillViewport = true
         }
 
-        val basePadH = dp(20)
-        val basePadTop = dp(24)
-        val basePadBottom = dp(28)
+        val basePadH = dp(18)
+        val basePadTop = dp(20)
+        val basePadBottom = dp(24)
 
-        val root = LinearLayout(this).apply {
+        rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
             setPadding(basePadH, basePadTop, basePadH, basePadBottom)
         }
 
-        // Handle Android 15+ edge-to-edge system bars and display cutout cleanly.
-        root.setOnApplyWindowInsetsListener { view, insets ->
+        // Edge-to-edge WindowInsets handling for Android 15 (targetSdk 35).
+        rootContainer.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 view.setPadding(
@@ -190,55 +205,14 @@ class MainActivity : Activity() {
             insets
         }
 
-        val title = TextView(this).apply {
-            text = getString(R.string.app_name)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(textColor)
-        }
-        root.addView(title, matchWrap())
+        buildHeader(rootContainer)
+        buildApprovalCard(rootContainer)
+        buildSetupGroup(rootContainer)
+        buildConnectedGroup(rootContainer)
+        buildSettingsAccordion(rootContainer)
+        buildDisconnectButton(rootContainer)
 
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.subtitle)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(dimColor)
-        }
-        root.addView(subtitle, matchWrap().apply { topMargin = dp(4); bottomMargin = dp(18) })
-
-        // 1. Pending PC connection approval card.
-        buildApprovalCard(root)
-
-        // 2. Unified Now Playing & Media Control card (visible while connected).
-        buildMediaCard(root)
-
-        // 3. Connection, Address, PIN & Permissions card.
-        buildStatusCard(root)
-
-        // 4. Audio & Playback Settings card (Loudspeaker, EQ / Low Latency, Optional Seek, System EQ).
-        buildSettingsCard(root)
-
-        // 5. Primary Start / Stop button.
-        toggleButtonDrawable = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-        }
-        toggleButton = Button(this).apply {
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            background = toggleButtonDrawable
-            setOnClickListener { onToggleClicked() }
-        }
-        root.addView(toggleButton, matchWrap().apply { bottomMargin = dp(18) })
-
-        val hint = TextView(this).apply {
-            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Enter the 6-digit PIN on your PC and tap Allow for new PCs."
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(dimColor)
-        }
-        root.addView(hint, matchWrap())
-
-        scroll.addView(root)
+        scroll.addView(rootContainer)
         setContentView(scroll)
 
         syncSettingsSwitches()
@@ -248,6 +222,103 @@ class MainActivity : Activity() {
         handleAutoStart(intent)
     }
 
+    private fun initPalette() {
+        val nightFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        darkMode = nightFlags != Configuration.UI_MODE_NIGHT_NO
+
+        if (darkMode) {
+            bgColor = Color.parseColor("#121418")
+            cardBgColor = Color.parseColor("#1B1E24")
+            elevatedColor = Color.parseColor("#232730")
+            cardBorderColor = Color.parseColor("#2D323B")
+            textColor = Color.parseColor("#F2F4F8")
+            dimColor = Color.parseColor("#9AA3B2")
+            accentColor = Color.parseColor("#FFD60A")
+            accentInkColor = Color.parseColor("#121418")
+            liveColor = Color.parseColor("#34C759")
+            warnColor = Color.parseColor("#E5A93B")
+            dangerColor = Color.parseColor("#D94A4A")
+        } else {
+            bgColor = Color.parseColor("#F5F6F8")
+            cardBgColor = Color.WHITE
+            elevatedColor = Color.parseColor("#ECEFF4")
+            cardBorderColor = Color.parseColor("#DCDFE6")
+            textColor = Color.parseColor("#14161A")
+            dimColor = Color.parseColor("#5C6470")
+            accentColor = Color.parseColor("#1E66F5")
+            accentInkColor = Color.WHITE
+            liveColor = Color.parseColor("#16A34A")
+            warnColor = Color.parseColor("#D97706")
+            dangerColor = Color.parseColor("#DC2626")
+        }
+    }
+
+    private fun buildHeader(root: LinearLayout) {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makeCardBackground()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val brandCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val title = TextView(this).apply {
+            text = getString(R.string.app_name)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+        }
+        headerSubtitle = TextView(this).apply {
+            text = getString(R.string.subtitle)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        brandCol.addView(title, matchWrap())
+        brandCol.addView(headerSubtitle, matchWrap().apply { topMargin = dp(2) })
+
+        header.addView(brandCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+
+        statusPillDrawable = GradientDrawable().apply {
+            setColor(elevatedColor)
+            setStroke(dp(1), cardBorderColor)
+            cornerRadius = dp(999).toFloat()
+        }
+        statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = statusPillDrawable
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+        }
+
+        statusDotDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(dimColor)
+        }
+        statusDot = View(this).apply {
+            background = statusDotDrawable
+        }
+        statusPill.addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            marginEnd = dp(7)
+        })
+
+        statusPillText = TextView(this).apply {
+            text = "Stopped"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(dimColor)
+        }
+        statusPill.addView(statusPillText, wrapWrap())
+
+        header.addView(statusPill, wrapWrap())
+        root.addView(header, matchWrap().apply { bottomMargin = dp(14) })
+    }
+
     private fun buildApprovalCard(root: LinearLayout) {
         approvalCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -255,9 +326,9 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 setColor(cardBgColor)
                 setStroke(dp(2), accentColor)
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(14).toFloat()
             }
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
         val approvalTitle = TextView(this).apply {
@@ -269,65 +340,189 @@ class MainActivity : Activity() {
         approvalCard.addView(approvalTitle)
 
         approvalBodyText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(dimColor)
         }
-        approvalCard.addView(approvalBodyText, matchWrap().apply { topMargin = dp(6); bottomMargin = dp(14) })
+        approvalCard.addView(approvalBodyText, matchWrap().apply { topMargin = dp(5); bottomMargin = dp(14) })
 
-        val approvalActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val denyBtn = makeElevatedButton("Deny", 14f) { respondApproval(false) }
+        val allowBtn = makeAccentButton("Allow", 14f) { respondApproval(true) }
 
-        denyButton = makeOutlinedButton("Deny", 14f) { respondApproval(false) }
-        approvalActions.addView(denyButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        actions.addView(denyBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
+        actions.addView(allowBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        approvalCard.addView(actions)
 
-        approveButton = Button(this).apply {
-            text = "Allow"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            background = GradientDrawable().apply {
-                setColor(accentColor)
-                cornerRadius = dp(8).toFloat()
-            }
-            setTextColor(if (darkMode) Color.parseColor("#121418") else Color.WHITE)
-            setOnClickListener { respondApproval(true) }
-        }
-        approvalActions.addView(approveButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        approvalCard.addView(approvalActions)
         root.addView(approvalCard, matchWrap().apply { bottomMargin = dp(14) })
     }
 
-    private fun buildMediaCard(root: LinearLayout) {
-        mediaCard = LinearLayout(this).apply {
+    private fun buildSetupGroup(root: LinearLayout) {
+        setupGroup = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             background = makeCardBackground()
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(18), dp(18), dp(18), dp(18))
         }
 
-        mediaPlayerText = TextView(this).apply {
-            text = "PC Media Control"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        card.addView(makeSectionLabel("WI-FI ADDRESS"), wrapWrap())
+        addressText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(textColor)
+            setTextIsSelectable(true)
+        }
+        card.addView(addressText, wrapWrap().apply { topMargin = dp(4) })
+
+        card.addView(makeSectionLabel("6-DIGIT WI-FI PIN"), wrapWrap().apply { topMargin = dp(16) })
+
+        val pinRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        pinText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(accentColor)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            setTextIsSelectable(true)
         }
-        mediaCard.addView(mediaPlayerText, matchWrap())
+        pinRow.addView(pinText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        mediaTitleText = TextView(this).apply {
-            text = "No active media player"
+        val rotatePinButton = makeElevatedButton("New PIN", 12f) {
+            pairingStore.rotatePin()
+            refreshSecurityInfo()
+        }
+        pinRow.addView(rotatePinButton, wrapWrap())
+        card.addView(pinRow, matchWrap().apply { topMargin = dp(4) })
+
+        // Subtle divider
+        card.addView(makeDivider(), dividerParams(topDp = 14, bottomDp = 12))
+
+        val trustedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        trustedText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        trustedRow.addView(trustedText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        forgetTrustedButton = makeElevatedButton("Forget", 12f) {
+            pairingStore.clearTrustedClients()
+            refreshSecurityInfo()
+        }
+        trustedRow.addView(forgetTrustedButton, wrapWrap())
+        card.addView(trustedRow, matchWrap())
+
+        // Mic permission banner (only visible when RECORD_AUDIO is not granted)
+        micWarningRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        val micWarnText = TextView(this).apply {
+            text = "Mic permission needed for Mic / Both mode"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(warnColor)
+        }
+        micWarningRow.addView(micWarnText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        val grantMicBtn = makeElevatedButton("Allow Mic", 12f) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY)
+        }
+        micWarningRow.addView(grantMicBtn, wrapWrap())
+        card.addView(micWarningRow, matchWrap().apply { topMargin = dp(10) })
+
+        errorBannerText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dangerColor)
+            visibility = View.GONE
+        }
+        card.addView(errorBannerText, matchWrap().apply { topMargin = dp(10) })
+
+        primaryActionDrawable = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+        }
+        primaryActionButton = Button(this).apply {
+            text = "Start Auspix"
+            isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(textColor)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = primaryActionDrawable
+            setOnClickListener { onToggleClicked() }
+        }
+        card.addView(primaryActionButton, matchWrap().apply { topMargin = dp(16) })
+
+        val hint = TextView(this).apply {
+            text = "USB connects automatically over ADB. On Wi-Fi, enter the PIN on your PC."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        card.addView(hint, matchWrap().apply { topMargin = dp(12) })
+
+        setupGroup.addView(card, matchWrap())
+        root.addView(setupGroup, matchWrap().apply { bottomMargin = dp(14) })
+    }
+
+    private fun buildConnectedGroup(root: LinearLayout) {
+        connectedGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        val playerCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCardBackground()
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+
+        // Top row: Player name + audio spec chip
+        val topMeta = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        mediaPlayerText = TextView(this).apply {
+            text = "PC Media"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(accentColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        mediaCard.addView(mediaTitleText, matchWrap().apply { topMargin = dp(4) })
+        topMeta.addView(mediaPlayerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+
+        audioSpecBadge = TextView(this).apply {
+            text = "48 kHz · System EQ"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(dimColor)
+            background = GradientDrawable().apply {
+                setColor(elevatedColor)
+                setStroke(dp(1), cardBorderColor)
+                cornerRadius = dp(999).toFloat()
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        topMeta.addView(audioSpecBadge, wrapWrap())
+        playerCard.addView(topMeta, matchWrap())
+
+        mediaTitleText = TextView(this).apply {
+            text = "Streaming PC Audio"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        playerCard.addView(mediaTitleText, matchWrap().apply { topMargin = dp(10) })
 
         mediaArtistText = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -336,14 +531,13 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
-        mediaCard.addView(mediaArtistText, matchWrap().apply { topMargin = dp(2) })
+        playerCard.addView(mediaArtistText, matchWrap().apply { topMargin = dp(3) })
 
-        // Optional Seek section (shown only when enabled and active player supports seeking).
+        // Optional Seek timeline
         seekSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-
         seekBar = SeekBar(this).apply {
             max = SEEK_BAR_MAX
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -368,19 +562,15 @@ class MainActivity : Activity() {
                 }
             })
         }
-        seekSection.addView(seekBar, matchWrap().apply { topMargin = dp(10) })
+        seekSection.addView(seekBar, matchWrap().apply { topMargin = dp(14) })
 
-        val timeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val timeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         posTimeText = TextView(this).apply {
             text = "0:00"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             setTextColor(dimColor)
         }
-        timeRow.addView(posTimeText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
         durTimeText = TextView(this).apply {
             text = "0:00"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -388,246 +578,217 @@ class MainActivity : Activity() {
             setTextColor(dimColor)
             gravity = Gravity.END
         }
+        timeRow.addView(posTimeText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         timeRow.addView(durTimeText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
         seekSection.addView(timeRow, matchWrap().apply { topMargin = dp(2) })
-        mediaCard.addView(seekSection, matchWrap())
+        playerCard.addView(seekSection, matchWrap())
 
-        // Transport controls row.
-        val controlsRow = LinearLayout(this).apply {
+        // Primary transport row: Prev · Play/Pause · Next
+        val primaryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
-        rewindButton = makeOutlinedButton("-10s", 12f) {
-            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_RELATIVE, -SEEK_STEP_US)
-        }
-        prevButton = makeOutlinedButton("Prev", 12f) {
+        prevButton = makeElevatedButton("Prev", 13f) {
             SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_PREVIOUS)
         }
-        playPauseButton = Button(this).apply {
-            text = "Play / Pause"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply {
-                setColor(accentColor)
-                cornerRadius = dp(8).toFloat()
-            }
-            setTextColor(if (darkMode) Color.parseColor("#121418") else Color.WHITE)
-            setOnClickListener {
-                SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_PLAY_PAUSE)
-            }
+        playPauseButton = makeAccentButton("Play / Pause", 15f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_PLAY_PAUSE)
         }
-        nextButton = makeOutlinedButton("Next", 12f) {
+        nextButton = makeElevatedButton("Next", 13f) {
             SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_NEXT)
         }
-        forwardButton = makeOutlinedButton("+10s", 12f) {
+
+        primaryRow.addView(prevButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        primaryRow.addView(playPauseButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.8f).apply {
+            marginEnd = dp(8)
+        })
+        primaryRow.addView(nextButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        playerCard.addView(primaryRow, matchWrap().apply { topMargin = dp(16) })
+
+        // Secondary optional seek jump row: -10s · +10s
+        seekJumpRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        rewindButton = makeElevatedButton("-10s", 12f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_RELATIVE, -SEEK_STEP_US)
+        }
+        forwardButton = makeElevatedButton("+10s", 12f) {
             SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_RELATIVE, SEEK_STEP_US)
         }
-
-        val smallBtnParams = { endMargin: Int ->
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (endMargin > 0) marginEnd = dp(6)
-            }
-        }
-        controlsRow.addView(rewindButton, smallBtnParams(6))
-        controlsRow.addView(prevButton, smallBtnParams(6))
-        controlsRow.addView(
-            playPauseButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f).apply {
-                marginEnd = dp(6)
-            }
-        )
-        controlsRow.addView(nextButton, smallBtnParams(6))
-        controlsRow.addView(forwardButton, smallBtnParams(0))
-
-        mediaCard.addView(controlsRow, matchWrap().apply { topMargin = dp(12) })
-        root.addView(mediaCard, matchWrap().apply { bottomMargin = dp(14) })
-    }
-
-    private fun buildStatusCard(root: LinearLayout) {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = makeCardBackground()
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-        }
-
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        statusDotDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dimColor)
-        }
-        statusDot = View(this).apply {
-            background = statusDotDrawable
-        }
-        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-            marginEnd = dp(10)
+        seekJumpRow.addView(rewindButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
         })
+        seekJumpRow.addView(forwardButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        playerCard.addView(seekJumpRow, matchWrap().apply { topMargin = dp(8) })
 
-        statusText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        // Contextual 1-tap quick bar (Loudspeaker pill in Both mode, Equalizer pill in Speaker mode)
+        quickActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        quickLoudspeakerDrawable = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+        }
+        quickLoudspeakerBtn = Button(this).apply {
+            text = "Loudspeaker: Off"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(textColor)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = quickLoudspeakerDrawable
+            visibility = View.GONE
+            setOnClickListener {
+                val nextVal = !settingsStore.loudspeakerInBothMode
+                settingsStore.loudspeakerInBothMode = nextVal
+                syncSettingsSwitches()
+                SpeakerService.setLoudspeakerEnabled(nextVal)
+            }
         }
-        statusRow.addView(statusText, wrapWrap())
-        card.addView(statusRow)
-
-        val wifiLabel = TextView(this).apply {
-            text = "Wi-Fi Address"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(dimColor)
-        }
-        card.addView(wifiLabel, wrapWrap().apply { topMargin = dp(16) })
-
-        addressText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            typeface = Typeface.MONOSPACE
-            setTextColor(textColor)
-            setTextIsSelectable(true)
-        }
-        card.addView(addressText, wrapWrap().apply { topMargin = dp(4) })
-
-        val pinLabel = TextView(this).apply {
-            text = "Wi-Fi PIN"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(dimColor)
-        }
-        card.addView(pinLabel, wrapWrap().apply { topMargin = dp(14) })
-
-        val pinRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        quickEqBtn = makeElevatedButton("Phone Equalizer", 13f) {
+            openSystemEqualizer()
+        }.apply {
+            visibility = View.GONE
         }
 
-        pinText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(accentColor)
-            setTextIsSelectable(true)
-        }
-        pinRow.addView(pinText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        quickActionRow.addView(quickLoudspeakerBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        quickActionRow.addView(quickEqBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        playerCard.addView(quickActionRow, matchWrap().apply { topMargin = dp(12) })
 
-        val rotatePinButton = makeOutlinedButton("New PIN", 12f) {
-            pairingStore.rotatePin()
-            refreshSecurityInfo()
-        }
-        pinRow.addView(rotatePinButton, wrapWrap())
-        card.addView(pinRow, matchWrap().apply { topMargin = dp(4) })
-
-        val trustedRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        trustedText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(dimColor)
-        }
-        trustedRow.addView(trustedText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        forgetTrustedButton = makeOutlinedButton("Forget", 12f) {
-            pairingStore.clearTrustedClients()
-            refreshSecurityInfo()
-        }
-        trustedRow.addView(forgetTrustedButton, wrapWrap())
-        card.addView(trustedRow, matchWrap().apply { topMargin = dp(10) })
-
-        formatText = TextView(this).apply {
-            text = "48 kHz · Speaker / Mic · 16-bit PCM"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(dimColor)
-        }
-        card.addView(formatText, wrapWrap().apply { topMargin = dp(12) })
-
-        val micRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        micPermText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(dimColor)
-        }
-        micRow.addView(micPermText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        grantMicButton = makeOutlinedButton("Allow Mic", 12f) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY)
-        }
-        micRow.addView(grantMicButton, wrapWrap())
-        card.addView(micRow, matchWrap().apply { topMargin = dp(8) })
-
-        root.addView(card, matchWrap().apply { bottomMargin = dp(14) })
+        connectedGroup.addView(playerCard, matchWrap())
+        root.addView(connectedGroup, matchWrap().apply { bottomMargin = dp(14) })
     }
 
-    private fun buildSettingsCard(root: LinearLayout) {
-        val card = LinearLayout(this).apply {
+    private fun buildSettingsAccordion(root: LinearLayout) {
+        val accordionCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = makeCardBackground()
-            setPadding(dp(18), dp(16), dp(18), dp(16))
         }
 
-        val header = TextView(this).apply {
-            text = "Audio & Controls"
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setOnClickListener { toggleSettingsAccordion() }
+        }
+
+        settingsHeaderTitle = TextView(this).apply {
+            text = "Settings"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(textColor)
         }
-        card.addView(header, matchWrap().apply { bottomMargin = dp(10) })
+        headerRow.addView(settingsHeaderTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Loudspeaker toggle for Both mode (live switchable).
-        val lsResult = addSwitchRow(
-            card,
+        settingsHeaderMeta = TextView(this).apply {
+            text = "System EQ"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(dimColor)
+        }
+        headerRow.addView(settingsHeaderMeta, wrapWrap().apply { marginEnd = dp(8) })
+
+        settingsChevron = TextView(this).apply {
+            text = "▾"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(dimColor)
+        }
+        headerRow.addView(settingsChevron, wrapWrap())
+        accordionCard.addView(headerRow, matchWrap())
+
+        settingsBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(18), 0, dp(18), dp(16))
+        }
+
+        settingsBody.addView(makeDivider(), dividerParams(topDp = 0, bottomDp = 12))
+
+        // Compact Connection info shown inside accordion only while connected.
+        connectedInfoBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        connectedInfoText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(dimColor)
+        }
+        connectedInfoBlock.addView(connectedInfoText, matchWrap())
+        connectedInfoBlock.addView(makeDivider(), dividerParams(topDp = 12, bottomDp = 12))
+        settingsBody.addView(connectedInfoBlock, matchWrap())
+
+        val lsPair = addSwitchRow(
+            settingsBody,
             title = "Loudspeaker (Both Mode)",
-            subtitle = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active",
+            subtitle = "Use phone loudspeaker instead of earpiece when Speaker + Mic is active",
             topMarginDp = 0
         ) { checked ->
             settingsStore.loudspeakerInBothMode = checked
             SpeakerService.setLoudspeakerEnabled(checked)
         }
-        loudspeakerSwitch = lsResult.first
-        loudspeakerDescText = lsResult.second
+        loudspeakerSwitch = lsPair.first
+        loudspeakerDescText = lsPair.second
 
-        // Low-latency vs System EQ audio mode toggle.
-        val llResult = addSwitchRow(
-            card,
+        val llPair = addSwitchRow(
+            settingsBody,
             title = "Low-Latency Mode",
-            subtitle = "Off = System EQ & Dolby/SoundAlive (like YouTube). On = FastMixer (skips EQ)",
+            subtitle = "Off = System EQ & SoundAlive (matches YouTube). On = FastMixer",
             topMarginDp = 12
         ) { checked ->
             settingsStore.lowLatencyMode = checked
             refreshLowLatencySubtitle()
         }
-        lowLatencySwitch = llResult.first
-        lowLatencyDescText = llResult.second
+        lowLatencySwitch = llPair.first
+        lowLatencyDescText = llPair.second
 
-        // Optional Seek Controls toggle.
-        val seekResult = addSwitchRow(
-            card,
+        val seekPair = addSwitchRow(
+            settingsBody,
             title = "Show Seek Controls",
-            subtitle = "Display timeline scrubber and ±10s skip when PC player supports seeking",
+            subtitle = "Show timeline scrubber and ±10s buttons when PC player supports seeking",
             topMarginDp = 12
         ) { checked ->
             settingsStore.showSeekControls = checked
             SpeakerService.onSettingsChanged()
             renderMediaState(latestMedia)
         }
-        showSeekSwitch = seekResult.first
+        showSeekSwitch = seekPair.first
 
-        // Direct Phone Equalizer shortcut (shown if device has an Equalizer panel like Samsung SoundAlive).
-        eqButton = makeOutlinedButton("Open Phone Equalizer", 13f) {
+        eqButton = makeElevatedButton("Open Phone Equalizer", 13f) {
             openSystemEqualizer()
         }
-        val eqIntent = buildEqualizerIntent()
-        eqButton.visibility = if (eqIntent.resolveActivity(packageManager) != null) View.VISIBLE else View.GONE
-        card.addView(eqButton, matchWrap().apply { topMargin = dp(14) })
+        eqButton.visibility = if (hasSystemEqualizer) View.VISIBLE else View.GONE
+        settingsBody.addView(eqButton, matchWrap().apply { topMargin = dp(14) })
 
-        root.addView(card, matchWrap().apply { bottomMargin = dp(16) })
+        accordionCard.addView(settingsBody, matchWrap())
+        root.addView(accordionCard, matchWrap().apply { bottomMargin = dp(14) })
+    }
+
+    private fun buildDisconnectButton(root: LinearLayout) {
+        disconnectButton = Button(this).apply {
+            text = "Stop Auspix"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1), dangerColor)
+                cornerRadius = dp(12).toFloat()
+            }
+            setTextColor(dangerColor)
+            visibility = View.GONE
+            setOnClickListener { stopService(Intent(this@MainActivity, SpeakerService::class.java)) }
+        }
+        root.addView(disconnectButton, matchWrap())
+    }
+
+    private fun toggleSettingsAccordion() {
+        TransitionManager.beginDelayedTransition(rootContainer)
+        settingsExpanded = !settingsExpanded
+        settingsBody.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
+        settingsChevron.text = if (settingsExpanded) "▴" else "▾"
     }
 
     private fun addSwitchRow(
@@ -642,9 +803,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val titleView = TextView(this).apply {
             text = title
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -678,28 +837,70 @@ class MainActivity : Activity() {
         return sw to subView
     }
 
+    private fun makeSectionLabel(label: String): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(dimColor)
+            letterSpacing = 0.06f
+        }
+    }
+
+    private fun makeDivider(): View {
+        return View(this).apply {
+            setBackgroundColor(cardBorderColor)
+        }
+    }
+
+    private fun dividerParams(topDp: Int = 0, bottomDp: Int = 0): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            if (topDp > 0) topMargin = dp(topDp)
+            if (bottomDp > 0) bottomMargin = dp(bottomDp)
+        }
+    }
+
     private fun makeCardBackground(): GradientDrawable {
         return GradientDrawable().apply {
             setColor(cardBgColor)
             setStroke(dp(1), cardBorderColor)
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(14).toFloat()
         }
     }
 
-    private fun makeOutlinedButton(label: String, textSizeSp: Float, onClick: () -> Unit): Button {
+    private fun makeElevatedButton(label: String, textSizeSp: Float, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             minWidth = 0
             minimumWidth = 0
             background = GradientDrawable().apply {
-                setColor(cardBgColor)
+                setColor(elevatedColor)
                 setStroke(dp(1), cardBorderColor)
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = dp(10).toFloat()
             }
             setTextColor(textColor)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeAccentButton(label: String, textSizeSp: Float, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            minWidth = 0
+            minimumWidth = 0
+            background = GradientDrawable().apply {
+                setColor(accentColor)
+                cornerRadius = dp(10).toFloat()
+            }
+            setTextColor(accentInkColor)
             setOnClickListener { onClick() }
         }
     }
@@ -788,10 +989,11 @@ class MainActivity : Activity() {
     private fun refreshLowLatencySubtitle() {
         val st = SpeakerService.currentState
         val pendingChange = st is SpeakerState.Connected && st.speakerEnabled && st.lowLatency != settingsStore.lowLatencyMode
+        settingsHeaderMeta.text = if (settingsStore.lowLatencyMode) "Low Latency" else "System EQ"
         lowLatencyDescText.text = when {
-            pendingChange -> "Change takes effect on next connection"
+            pendingChange -> "Takes effect on next connection"
             settingsStore.lowLatencyMode -> "FastMixer active (lowest delay, skips phone EQ)"
-            else -> "Off = System EQ & Dolby/SoundAlive (matches YouTube)"
+            else -> "Off = System EQ & SoundAlive (matches YouTube)"
         }
     }
 
@@ -807,6 +1009,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderPendingApproval(pending: PendingApproval?) {
+        TransitionManager.beginDelayedTransition(rootContainer)
         if (pending == null) {
             activePendingRequestId = null
             approvalCard.visibility = View.GONE
@@ -825,19 +1028,17 @@ class MainActivity : Activity() {
 
     private fun renderMediaState(media: RemoteMediaState) {
         val connected = SpeakerService.currentState is SpeakerState.Connected
-        mediaCard.visibility = if (connected) View.VISIBLE else View.GONE
         if (!connected) {
             uiHandler.removeCallbacks(progressTicker)
             return
         }
 
         if (!media.hasPlayer) {
-            mediaPlayerText.text = "PC Media Control"
-            mediaTitleText.text = "No active media player on PC"
+            mediaPlayerText.text = "PC Media"
+            mediaTitleText.text = "No active media player"
             mediaArtistText.visibility = View.GONE
             seekSection.visibility = View.GONE
-            rewindButton.visibility = View.GONE
-            forwardButton.visibility = View.GONE
+            seekJumpRow.visibility = View.GONE
             prevButton.isEnabled = false
             prevButton.alpha = 0.4f
             nextButton.isEnabled = false
@@ -871,8 +1072,7 @@ class MainActivity : Activity() {
         val seekEnabled = settingsStore.showSeekControls && media.canSeek
         val showBar = seekEnabled && media.durationMs > 0L
         seekSection.visibility = if (showBar) View.VISIBLE else View.GONE
-        rewindButton.visibility = if (seekEnabled) View.VISIBLE else View.GONE
-        forwardButton.visibility = if (seekEnabled) View.VISIBLE else View.GONE
+        seekJumpRow.visibility = if (seekEnabled) View.VISIBLE else View.GONE
 
         if (showBar) {
             durTimeText.text = formatTimeMs(media.durationMs)
@@ -909,10 +1109,15 @@ class MainActivity : Activity() {
 
     private fun refreshSecurityInfo() {
         val pin = pairingStore.getOrCreatePin()
-        pinText.text = "${pin.substring(0, 3)} ${pin.substring(3, 6)}"
+        val formattedPin = "${pin.substring(0, 3)} ${pin.substring(3, 6)}"
+        pinText.text = formattedPin
         val count = pairingStore.trustedCount()
         trustedText.text = if (count == 0) "Trusted PCs: None" else "Trusted PCs: $count"
         forgetTrustedButton.visibility = if (count > 0) View.VISIBLE else View.GONE
+
+        val ip = NetUtils.localWifiIPv4()
+        val addr = if (ip == "No Wi-Fi") ip else "$ip:${SpeakerService.DEFAULT_PORT}"
+        connectedInfoText.text = "Wi-Fi: $addr\nPIN:   $formattedPin  ·  Trusted PCs: $count"
     }
 
     private fun hasMicPermission(): Boolean {
@@ -935,18 +1140,11 @@ class MainActivity : Activity() {
     private fun refreshAddress() {
         val ip = NetUtils.localWifiIPv4()
         addressText.text = if (ip == "No Wi-Fi") ip else "$ip:${SpeakerService.DEFAULT_PORT}"
+        refreshSecurityInfo()
     }
 
     private fun refreshMicStatus() {
-        if (hasMicPermission()) {
-            micPermText.text = "Microphone: Ready"
-            micPermText.setTextColor(dimColor)
-            grantMicButton.visibility = View.GONE
-        } else {
-            micPermText.text = "Microphone: Permission needed for Mic mode"
-            micPermText.setTextColor(Color.parseColor("#E5A93B"))
-            grantMicButton.visibility = View.VISIBLE
-        }
+        micWarningRow.visibility = if (hasMicPermission()) View.GONE else View.VISIBLE
     }
 
     private fun handleAutoStart(intent: Intent?) {
@@ -992,81 +1190,129 @@ class MainActivity : Activity() {
     }
 
     private fun renderState(state: SpeakerState) {
+        TransitionManager.beginDelayedTransition(rootContainer)
         refreshAddress()
         refreshSecurityInfo()
         refreshMicStatus()
         refreshLowLatencySubtitle()
 
-        val dotColor: Int
-        val btnBg: Int
-        val btnFg: Int
-
         when (state) {
             is SpeakerState.Stopped -> {
-                statusText.text = "Stopped"
-                formatText.text = "48 kHz · Speaker / Mic · 16-bit PCM"
-                dotColor = dimColor
-                toggleButton.text = "Start Auspix"
-                btnBg = accentColor
-                btnFg = if (darkMode) Color.parseColor("#121418") else Color.WHITE
-                loudspeakerDescText.text = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active"
+                headerSubtitle.text = getString(R.string.subtitle)
+                styleStatusPill("Stopped", dimColor, elevatedColor, cardBorderColor)
+                setupGroup.visibility = View.VISIBLE
+                connectedGroup.visibility = View.GONE
+                connectedInfoBlock.visibility = View.GONE
+                disconnectButton.visibility = View.GONE
+                settingsHeaderTitle.text = "Settings"
+                errorBannerText.visibility = View.GONE
+
+                primaryActionButton.text = "Start Auspix"
+                primaryActionDrawable.setColor(accentColor)
+                primaryActionDrawable.setStroke(dp(1), accentColor)
+                primaryActionButton.setTextColor(accentInkColor)
+                loudspeakerDescText.text = "Use phone loudspeaker instead of earpiece when Speaker + Mic is active"
             }
+
             is SpeakerState.Waiting -> {
-                statusText.text = "Waiting for PC…"
-                formatText.text = "Listening on port ${SpeakerService.DEFAULT_PORT}"
-                dotColor = Color.parseColor("#E5A93B")
-                toggleButton.text = "Stop Auspix"
-                btnBg = cardBgColor
-                btnFg = textColor
-                loudspeakerDescText.text = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active"
+                headerSubtitle.text = "Listening on port ${SpeakerService.DEFAULT_PORT}"
+                styleStatusPill("Waiting", warnColor, elevatedColor, cardBorderColor)
+                setupGroup.visibility = View.VISIBLE
+                connectedGroup.visibility = View.GONE
+                connectedInfoBlock.visibility = View.GONE
+                disconnectButton.visibility = View.GONE
+                settingsHeaderTitle.text = "Settings"
+                errorBannerText.visibility = View.GONE
+
+                primaryActionButton.text = "Stop Listening"
+                primaryActionDrawable.setColor(elevatedColor)
+                primaryActionDrawable.setStroke(dp(1), cardBorderColor)
+                primaryActionButton.setTextColor(textColor)
+                loudspeakerDescText.text = "Use phone loudspeaker instead of earpiece when Speaker + Mic is active"
             }
+
             is SpeakerState.Connected -> {
-                val modeDesc = when {
+                val routeName = when {
                     state.speakerEnabled && state.micEnabled -> "Speaker + Mic"
                     state.micEnabled -> "Mic"
                     else -> "Speaker"
                 }
-                statusText.text = "$modeDesc · ${state.clientLabel}"
-                val specDesc = when {
-                    state.speakerEnabled && state.micEnabled -> {
-                        val outKind = if (state.loudspeakerOn) "Loudspeaker" else "Earpiece / Headset"
-                        "$outKind + Mono mic"
-                    }
-                    state.micEnabled -> "Mono mic in"
-                    else -> if (state.lowLatency) "Stereo out (Low Latency)" else "Stereo out (System EQ)"
-                }
-                formatText.text = "${state.sampleRate / 1000} kHz · $specDesc · 16-bit PCM"
-                dotColor = Color.parseColor("#34C759")
-                toggleButton.text = "Stop Auspix"
-                btnBg = Color.parseColor("#D94A4A")
-                btnFg = Color.WHITE
+                headerSubtitle.text = "$routeName · ${state.clientLabel}"
+                styleStatusPill("Live", liveColor, tintAlpha(liveColor, 34), tintAlpha(liveColor, 110))
 
-                if (state.speakerEnabled && state.micEnabled) {
-                    loudspeakerDescText.text = if (state.loudspeakerOn) {
-                        "Active: routing Both mode to phone loudspeaker"
+                setupGroup.visibility = View.GONE
+                connectedGroup.visibility = View.VISIBLE
+                connectedInfoBlock.visibility = View.VISIBLE
+                disconnectButton.visibility = View.VISIBLE
+                settingsHeaderTitle.text = "Connection & Settings"
+
+                val khz = state.sampleRate / 1000
+                audioSpecBadge.text = when {
+                    state.speakerEnabled && state.micEnabled -> {
+                        if (state.loudspeakerOn) "$khz kHz · Loudspeaker" else "$khz kHz · Call Mode"
+                    }
+                    state.micEnabled -> "$khz kHz · Mono Mic"
+                    else -> if (state.lowLatency) "$khz kHz · Low Latency" else "$khz kHz · System EQ"
+                }
+
+                val isBoth = state.speakerEnabled && state.micEnabled
+                val showQuickEq = !isBoth && state.speakerEnabled && hasSystemEqualizer
+                quickLoudspeakerBtn.visibility = if (isBoth) View.VISIBLE else View.GONE
+                quickEqBtn.visibility = if (showQuickEq) View.VISIBLE else View.GONE
+                quickActionRow.visibility = if (isBoth || showQuickEq) View.VISIBLE else View.GONE
+
+                if (isBoth) {
+                    quickLoudspeakerBtn.text = if (state.loudspeakerOn) "Loudspeaker: On" else "Loudspeaker: Off"
+                    if (state.loudspeakerOn) {
+                        quickLoudspeakerDrawable.setColor(accentColor)
+                        quickLoudspeakerDrawable.setStroke(dp(1), accentColor)
+                        quickLoudspeakerBtn.setTextColor(accentInkColor)
                     } else {
-                        "Active: routing Both mode to earpiece / headset (toggle live anytime)"
+                        quickLoudspeakerDrawable.setColor(elevatedColor)
+                        quickLoudspeakerDrawable.setStroke(dp(1), cardBorderColor)
+                        quickLoudspeakerBtn.setTextColor(textColor)
+                    }
+                    loudspeakerDescText.text = if (state.loudspeakerOn) {
+                        "Active: routing Both mode to built-in loudspeaker"
+                    } else {
+                        "Active: routing Both mode to earpiece / headset"
                     }
                 } else {
                     loudspeakerDescText.text = "Applies when connected in Speaker + Mic (Both) mode"
                 }
             }
+
             is SpeakerState.Error -> {
-                statusText.text = "Error: ${state.message}"
-                formatText.text = "48 kHz · Speaker / Mic · 16-bit PCM"
-                dotColor = Color.parseColor("#D94A4A")
-                toggleButton.text = "Stop Auspix"
-                btnBg = cardBgColor
-                btnFg = textColor
+                headerSubtitle.text = getString(R.string.subtitle)
+                styleStatusPill("Error", dangerColor, tintAlpha(dangerColor, 34), tintAlpha(dangerColor, 110))
+                setupGroup.visibility = View.VISIBLE
+                connectedGroup.visibility = View.GONE
+                connectedInfoBlock.visibility = View.GONE
+                disconnectButton.visibility = View.GONE
+                settingsHeaderTitle.text = "Settings"
+                errorBannerText.text = state.message
+                errorBannerText.visibility = View.VISIBLE
+
+                primaryActionButton.text = "Stop Auspix"
+                primaryActionDrawable.setColor(elevatedColor)
+                primaryActionDrawable.setStroke(dp(1), cardBorderColor)
+                primaryActionButton.setTextColor(textColor)
             }
         }
 
-        statusDotDrawable.setColor(dotColor)
-        toggleButtonDrawable.setColor(btnBg)
-        toggleButtonDrawable.setStroke(dp(1), if (state is SpeakerState.Stopped) accentColor else cardBorderColor)
-        toggleButton.setTextColor(btnFg)
-
         renderMediaState(latestMedia)
+    }
+
+    private fun styleStatusPill(label: String, fgColor: Int, bg: Int, border: Int) {
+        statusPillText.text = label
+        statusPillText.setTextColor(fgColor)
+        statusDotDrawable.setColor(fgColor)
+        statusPillDrawable.setColor(bg)
+        statusPillDrawable.setStroke(dp(1), border)
+    }
+
+    private fun tintAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
     }
 
     private fun matchWrap() = LinearLayout.LayoutParams(

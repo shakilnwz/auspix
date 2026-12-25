@@ -35,15 +35,13 @@ Usage: install.sh [OPTIONS]
 Install the Auspix daemon, Omarchy shell bar plugin, and Android APK copy.
 
 Options:
-  --webserve        Install the full webapp build (USB + Wi-Fi + Web Speaker)
-  --version <tag>   Install a specific release tag (e.g. v1.2.0)
+  --version <tag>   Install a specific release tag (e.g. v1.4.0)
   --release         Force downloading prebuilt release assets instead of building locally
   --uninstall       Remove the Auspix binary, APK copy, and Omarchy plugin
   --purge           With --uninstall, also remove saved config, PINs, state, and logs
   -h, --help        Show this help message
 
 Environment overrides:
-  AUSPIX_WEBSERVE     Set to 1 to install the webserve build (default: 0)
   AUSPIX_REPO         GitHub repo slug (default: shakilnwz/auspix)
   AUSPIX_VERSION      Release tag to install (default: latest)
   AUSPIX_BASE_URL     Custom base URL for release assets (for mirrors/testing)
@@ -159,17 +157,9 @@ main() {
   FORCE_RELEASE=0
   UNINSTALL=0
   PURGE=0
-  case "${AUSPIX_WEBSERVE:-0}" in
-    1|true|TRUE|yes|YES) WEBSERVE=1 ;;
-    0|false|FALSE|no|NO|"") WEBSERVE=0 ;;
-    *) die "invalid AUSPIX_WEBSERVE value: $AUSPIX_WEBSERVE (expected 0 or 1)" ;;
-  esac
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      --webserve)
-        WEBSERVE=1
-        ;;
       --version)
         shift
         [ $# -gt 0 ] || die "--version requires an argument"
@@ -243,13 +233,8 @@ main() {
       APK_SRC="$PREBUILT_APK_PATH"
     fi
 
-    if [ "$WEBSERVE" -eq 1 ]; then
-      echo "==> Building auspix daemon (webserve: USB + Wi-Fi + Web Speaker)..."
-      (cd "$LOCAL_ROOT/daemon" && go build -tags webserve -o auspix .)
-    else
-      echo "==> Building auspix daemon (lean: USB + Wi-Fi)..."
-      (cd "$LOCAL_ROOT/daemon" && go build -o auspix .)
-    fi
+    echo "==> Building auspix daemon..."
+    (cd "$LOCAL_ROOT/daemon" && go build -trimpath -ldflags="-s -w" -o auspix .)
     BIN_SRC="$LOCAL_ROOT/daemon/auspix"
     PLUGIN_SRC_DIR="$LOCAL_ROOT/plugin"
   else
@@ -277,17 +262,11 @@ main() {
     fi
 
     TMP_DIR=$(mktemp -d)
-    if [ "$WEBSERVE" -eq 1 ]; then
-      BUNDLE_NAME="auspix-webserve-linux-${ARCH}.tar.gz"
-      VARIANT_DESC="webserve ($ARCH)"
-    else
-      BUNDLE_NAME="auspix-linux-${ARCH}.tar.gz"
-      VARIANT_DESC="lean ($ARCH)"
-    fi
+    BUNDLE_NAME="auspix-linux-${ARCH}.tar.gz"
     APK_NAME="auspix.apk"
     CHECKSUMS_NAME="checksums.txt"
 
-    echo "==> Downloading Auspix release assets ($VARIANT_DESC)..."
+    echo "==> Downloading Auspix release assets ($ARCH)..."
     curl -fsSL "$BASE_URL/$CHECKSUMS_NAME" -o "$TMP_DIR/$CHECKSUMS_NAME"
     curl -fsSL "$BASE_URL/$BUNDLE_NAME" -o "$TMP_DIR/$BUNDLE_NAME"
     curl -fsSL "$BASE_URL/$APK_NAME" -o "$TMP_DIR/$APK_NAME"
@@ -364,11 +343,6 @@ main() {
   fi
 
   echo "Done! Auspix installed:"
-  if [ "$WEBSERVE" -eq 1 ]; then
-    echo "  Variant: webserve (USB + Wi-Fi + Web Speaker)"
-  else
-    echo "  Variant: lean (USB + Wi-Fi)"
-  fi
   echo "  Binary:  $BIN_DIR/auspix"
   if [ -f "$SHARE_DIR/auspix.apk" ]; then
     echo "  APK:     $SHARE_DIR/auspix.apk"

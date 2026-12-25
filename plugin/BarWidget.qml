@@ -140,6 +140,11 @@ BarWidget {
     }
   }
 
+  Process {
+    id: ufwProc
+    running: false
+  }
+
   function refreshScan() {
     if (!scanProc.running) scanProc.running = true
     stateFile.reread()
@@ -222,6 +227,17 @@ BarWidget {
     if (!clean || copyProc.running) return
     copyProc.command = ["wl-copy", "--", clean]
     copyProc.running = true
+  }
+
+  function allowUfwPort(rawUrl) {
+    if (ufwProc.running) return
+    var spec = Model.buildUfwAllowSpec(rawUrl)
+    root.close()
+    ufwProc.command = [
+      "omarchy-launch-floating-terminal-with-presentation",
+      "echo 'Running: " + spec.command + "' && " + spec.command
+    ]
+    ufwProc.running = true
   }
 
   function installApk(serial) {

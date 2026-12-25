@@ -61,6 +61,39 @@ function sanitizeWebUrl(raw) {
   return str;
 }
 
+function extractWebPort(rawUrl) {
+  var clean = sanitizeWebUrl(rawUrl);
+  if (!clean) return DEFAULT_WEB_PORT;
+  var m = clean.match(/^https?:\/\/[^\/]+:(\d{1,5})(?:\/|$)/);
+  if (!m) return DEFAULT_WEB_PORT;
+  var p = Number(m[1]);
+  if (!isFinite(p) || p < 1 || p > 65535) return DEFAULT_WEB_PORT;
+  return Math.floor(p);
+}
+
+function ufwSubnetForUrl(rawUrl) {
+  var clean = sanitizeWebUrl(rawUrl);
+  var m = clean.match(/^https?:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d{1,5})?(?:\/|$)/);
+  if (m) {
+    var a = Number(m[1]);
+    var b = Number(m[2]);
+    if (a === 10) return "10.0.0.0/8";
+    if (a === 172 && b >= 16 && b <= 31) return "172.16.0.0/12";
+    if (a === 192 && b === 168) return "192.168.0.0/16";
+  }
+  return "192.168.0.0/16";
+}
+
+function buildUfwAllowSpec(rawUrl) {
+  var port = extractWebPort(rawUrl);
+  var subnet = ufwSubnetForUrl(rawUrl);
+  return {
+    port: port,
+    subnet: subnet,
+    command: "sudo ufw allow proto tcp from " + subnet + " to any port " + port + " comment Auspix"
+  };
+}
+
 function sanitizeWebQr(raw) {
   if (!Array.isArray(raw)) return [];
   var n = raw.length;

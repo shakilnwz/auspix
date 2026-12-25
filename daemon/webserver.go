@@ -1,5 +1,3 @@
-//go:build webserve
-
 package main
 
 import (
@@ -210,8 +208,98 @@ type WebServerConfig struct {
 	Pin            string
 	HostLabel      string
 	AudioFactory   func() webAudioSource
+	MediaFactory   func(ctx context.Context) MediaBridge
 	OnConnected    func(deviceLabel, prevSink, moduleID string)
 	OnDisconnected func()
+}
+
+type wsMediaStateMsg struct {
+	Type       string  `json:"type"`
+	HasPlayer  bool    `json:"hasPlayer"`
+	State      string  `json:"state"`
+	CanPlay    bool    `json:"canPlay"`
+	CanPause   bool    `json:"canPause"`
+	CanSeek    bool    `json:"canSeek"`
+	CanNext    bool    `json:"canNext"`
+	CanPrev    bool    `json:"canPrev"`
+	PositionMs int64   `json:"positionMs"`
+	DurationMs int64   `json:"durationMs"`
+	Rate       float64 `json:"rate"`
+	Title      string  `json:"title"`
+	Artist     string  `json:"artist"`
+	Player     string  `json:"player"`
+}
+
+type wsClientCmdMsg struct {
+	Type  string `json:"type"`
+	Cmd   string `json:"cmd"`
+	ArgMs int64  `json:"argMs,omitempty"`
+}
+
+var webPCMPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, pcmChunkBytes)
+		return &b
+	},
+}
+
+func mediaStateToWSMsg(st MediaState) wsMediaStateMsg {
+	pb := "none"
+	switch st.PlaybackState {
+	case PlaybackPlaying:
+		pb = "playing"
+	case PlaybackPaused:
+		pb = "paused"
+	case PlaybackStopped:
+		pb = "stopped"
+	}
+	rate := float64(st.RateMilli) / 1000.0
+	if rate <= 0 {
+		rate = 1.0
+	}
+	return wsMediaStateMsg{
+		Type:       "media",
+		HasPlayer:  st.Flags&MediaFlagHasPlayer != 0,
+		State:      pb,
+		CanPlay:    st.Flags&MediaFlagCanPlay != 0,
+		CanPause:   st.Flags&MediaFlagCanPause != 0,
+		CanSeek:    st.Flags&MediaFlagCanSeek != 0,
+		CanNext:    st.Flags&MediaFlagCanNext != 0,
+		CanPrev:    st.Flags&MediaFlagCanPrev != 0,
+		PositionMs: st.PositionUs / 1000,
+		DurationMs: st.DurationUs / 1000,
+		Rate:       rate,
+		Title:      st.Title,
+		Artist:     st.Artist,
+		Player:     st.PlayerName,
+	}
+}
+
+func parseWSMediaCommand(msg wsClientCmdMsg) (MediaCommand, bool) {
+	switch msg.Cmd {
+	case "play_pause":
+		return MediaCommand{Cmd: MediaCmdPlayPause}, true
+	case "play":
+		return MediaCommand{Cmd: MediaCmdPlay}, true
+	case "pause":
+		return MediaCommand{Cmd: MediaCmdPause}, true
+	case "seek_abs":
+		arg := msg.ArgMs
+		if arg < 0 {
+			arg = 0
+		}
+		return MediaCommand{Cmd: MediaCmdSeekAbsolute, Arg: arg * 1000}, true
+	case "seek_rel":
+		return MediaCommand{Cmd: MediaCmdSeekRelative, Arg: msg.ArgMs * 1000}, true
+	case "next":
+		return MediaCommand{Cmd: MediaCmdNext}, true
+	case "prev":
+		return MediaCommand{Cmd: MediaCmdPrevious}, true
+	case "sync":
+		return MediaCommand{Cmd: MediaCmdRequestSync}, true
+	default:
+		return MediaCommand{}, false
+	}
 }
 
 type activeWebSession struct {
@@ -497,15 +585,22 @@ func (s *WebServer) finishSession(cur *activeWebSession) {
 
 func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession, pcmReader io.ReadCloser, audioSrc webAudioSource) {
 	ws := cur.ws
+	var media MediaBridge
+	if s.cfg.MediaFactory != nil {
+		media = s.cfg.MediaFactory(sessCtx)
+	}
 	defer func() {
 		cur.cancel()
+		if media != nil {
+			media.Close()
+		}
 		_ = ws.Close()
 		_ = pcmReader.Close()
 		_ = audioSrc.Cleanup()
 		s.finishSession(cur)
 	}()
 
-	pcmCh := make(chan []byte, maxQueueDepth)
+	pcmCh := make(chan pooledPacket, maxQueueDepth)
 	var wg sync.WaitGroup
 
 	// Unblock any pending socket read or PCM read when session context cancels.
@@ -520,18 +615,53 @@ func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession
 		}
 	}()
 
-	// Reader goroutine detects browser closes / dead links via 15s read deadline + Ping/Pong.
+	var mediaCmdCh chan MediaCommand
+	if media != nil {
+		mediaCmdCh = make(chan MediaCommand, 16)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case cmd, ok := <-mediaCmdCh:
+					if !ok {
+						return
+					}
+					media.HandleCommand(cmd)
+				}
+			}
+		}()
+	}
+
+	// Reader goroutine parses browser media commands and detects dead links via 15s read deadline.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if mediaCmdCh != nil {
+			defer close(mediaCmdCh)
+		}
 		for {
 			if sessCtx.Err() != nil {
 				return
 			}
 			_ = ws.SetReadDeadline(time.Now().Add(webReadTimeout))
-			if _, _, err := ws.ReadMessage(webMaxClientMsgSize); err != nil {
+			op, payload, err := ws.ReadMessage(webMaxClientMsgSize)
+			if err != nil {
 				cur.cancel()
 				return
+			}
+			if op == wsOpText && mediaCmdCh != nil && len(payload) > 0 {
+				var msg wsClientCmdMsg
+				if json.Unmarshal(payload, &msg) == nil && msg.Type == "cmd" {
+					if cmd, ok := parseWSMediaCommand(msg); ok {
+						select {
+						case mediaCmdCh <- cmd:
+						default:
+						}
+					}
+				}
 			}
 		}
 	}()
@@ -555,7 +685,7 @@ func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession
 		}
 	}()
 
-	// Read fixed 20ms PCM frames from PipeWire capture and drop oldest if Wi-Fi stalls.
+	// Read fixed 20ms PCM frames from PipeWire capture into pooled buffers and drop oldest on stall.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -565,15 +695,20 @@ func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession
 			if sessCtx.Err() != nil {
 				return
 			}
-			buf := make([]byte, pcmChunkBytes)
-			n, err := io.ReadFull(pcmReader, buf)
+			rawPtr := webPCMPool.Get().(*[]byte)
+			buf := *rawPtr
+			n, err := io.ReadFull(pcmReader, buf[:pcmChunkBytes])
 			if n > 0 {
 				if frameAlign > 0 {
 					n -= n % frameAlign
 				}
 				if n > 0 {
-					enqueueDropOldest(pcmCh, buf[:n])
+					enqueueDropOldestPacket(pcmCh, pooledPacket{raw: rawPtr, size: n}, &webPCMPool)
+					rawPtr = nil
 				}
+			}
+			if rawPtr != nil {
+				webPCMPool.Put(rawPtr)
 			}
 			if err != nil {
 				cur.cancel()
@@ -582,20 +717,59 @@ func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession
 		}
 	}()
 
-	// Forward queued PCM frames to the browser over WebSocket binary frames.
+	// Forward prioritized MPRIS2 media state JSON and queued PCM binary frames to the browser.
+	var mediaUpdates <-chan MediaState
+	if media != nil {
+		mediaUpdates = media.Updates()
+	}
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer func() {
+			for pkt := range pcmCh {
+				if pkt.raw != nil {
+					webPCMPool.Put(pkt.raw)
+				}
+			}
+		}()
 		for {
+			if mediaUpdates != nil {
+				select {
+				case st, ok := <-mediaUpdates:
+					if !ok {
+						mediaUpdates = nil
+						continue
+					}
+					if err := writeWSJSON(ws, mediaStateToWSMsg(st)); err != nil {
+						cur.cancel()
+						return
+					}
+					continue
+				default:
+				}
+			}
+
 			select {
 			case <-sessCtx.Done():
 				return
-			case frame, ok := <-pcmCh:
+			case st, ok := <-mediaUpdates:
+				if !ok {
+					mediaUpdates = nil
+					continue
+				}
+				if err := writeWSJSON(ws, mediaStateToWSMsg(st)); err != nil {
+					cur.cancel()
+					return
+				}
+			case pkt, ok := <-pcmCh:
 				if !ok {
 					cur.cancel()
 					return
 				}
-				if err := ws.WriteBinary(frame); err != nil {
+				err := ws.WriteBinary((*pkt.raw)[:pkt.size])
+				webPCMPool.Put(pkt.raw)
+				if err != nil {
 					cur.cancel()
 					return
 				}
@@ -666,6 +840,13 @@ func RunWebDaemon(paths Paths, rawPin string, port int) int {
 	webSrv := NewWebServer(WebServerConfig{
 		Pin:       pin,
 		HostLabel: cfg.ClientName,
+		MediaFactory: func(mCtx context.Context) MediaBridge {
+			mpris, mErr := StartMPRISBridge(mCtx)
+			if mErr != nil {
+				return nil
+			}
+			return mpris
+		},
 		OnConnected: func(deviceLabel, prevSink, moduleID string) {
 			stateMu.Lock()
 			defer stateMu.Unlock()

@@ -3,21 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f1117">
-  <title>Auspix Web Speaker</title>
+  <meta name="theme-color" content="#121418" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F5F6F8" media="(prefers-color-scheme: light)">
+  <title>Auspix</title>
   <style>
     :root {
-      --bg: #0f1117;
-      --surface: #171b24;
-      --surface-2: #1f2533;
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #edf2f7;
-      --muted: #93a1b5;
-      --accent: #5eead4;
-      --accent-ink: #06211e;
-      --danger: #f87171;
-      --warn: #fbbf24;
-      --radius: 16px;
+      --bg: #121418;
+      --card: #1b1e24;
+      --elevated: #232730;
+      --border: #2d323b;
+      --text: #f2f4f8;
+      --muted: #9aa3b2;
+      --accent: #ffd60a;
+      --accent-ink: #121418;
+      --live: #34c759;
+      --live-bg: rgba(52, 199, 89, 0.14);
+      --live-border: rgba(52, 199, 89, 0.42);
+      --warn: #e5a93b;
+      --danger: #d94a4a;
+      --danger-bg: rgba(217, 74, 74, 0.14);
+      --danger-border: rgba(217, 74, 74, 0.45);
+      --radius: 14px;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f5f6f8;
+        --card: #ffffff;
+        --elevated: #eceff4;
+        --border: #dcdfe6;
+        --text: #14161a;
+        --muted: #5c6470;
+        --accent: #1e66f5;
+        --accent-ink: #ffffff;
+        --live: #16a34a;
+        --live-bg: rgba(22, 163, 74, 0.12);
+        --live-border: rgba(22, 163, 74, 0.36);
+        --warn: #d97706;
+        --danger: #dc2626;
+        --danger-bg: rgba(220, 38, 38, 0.10);
+        --danger-border: rgba(220, 38, 38, 0.36);
+      }
     }
 
     * {
@@ -29,7 +55,7 @@
       margin: 0;
       padding: 0;
       min-height: 100%;
-      background: radial-gradient(circle at top, #182032 0%, var(--bg) 55%);
+      background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       line-height: 1.45;
@@ -49,12 +75,15 @@
       gap: 14px;
     }
 
+    .hidden {
+      display: none !important;
+    }
+
     .card {
-      background: var(--surface);
+      background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 18px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
     }
 
     .header {
@@ -62,19 +91,28 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
+      padding: 14px 16px;
+    }
+
+    .brand {
+      min-width: 0;
+      flex: 1;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 1.3rem;
+      font-size: 1.32rem;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
 
     .brand p {
       margin: 2px 0 0;
-      font-size: 0.85rem;
+      font-size: 0.78rem;
       color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .badge {
@@ -83,9 +121,9 @@
       gap: 7px;
       padding: 6px 11px;
       border-radius: 999px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      background: var(--surface-2);
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: var(--elevated);
       border: 1px solid var(--border);
       color: var(--muted);
       white-space: nowrap;
@@ -98,25 +136,28 @@
       background: var(--muted);
     }
 
+    .badge.connecting {
+      color: var(--warn);
+    }
+
     .badge.connecting .dot {
       background: var(--warn);
     }
 
     .badge.streaming {
-      color: var(--accent);
-      border-color: rgba(94, 234, 212, 0.35);
-      background: rgba(94, 234, 212, 0.1);
+      color: var(--live);
+      background: var(--live-bg);
+      border-color: var(--live-border);
     }
 
     .badge.streaming .dot {
-      background: var(--accent);
-      box-shadow: 0 0 8px var(--accent);
+      background: var(--live);
     }
 
     .badge.error {
       color: var(--danger);
-      border-color: rgba(248, 113, 113, 0.35);
-      background: rgba(248, 113, 113, 0.1);
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
     }
 
     .badge.error .dot {
@@ -125,9 +166,9 @@
 
     .field-label {
       display: block;
-      font-size: 0.78rem;
-      font-weight: 600;
-      letter-spacing: 0.04em;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--muted);
       margin-bottom: 8px;
@@ -136,13 +177,14 @@
     .pin-input {
       width: 100%;
       padding: 13px 14px;
-      border-radius: 12px;
+      border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font-size: 1.45rem;
+      background: var(--elevated);
+      color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.55rem;
       font-weight: 700;
-      letter-spacing: 0.32em;
+      letter-spacing: 0.28em;
       text-align: center;
       font-variant-numeric: tabular-nums;
       outline: none;
@@ -159,35 +201,47 @@
 
     .primary-btn {
       width: 100%;
-      margin-top: 14px;
-      padding: 15px 18px;
+      margin-top: 16px;
+      padding: 14px 18px;
       border: 0;
-      border-radius: 13px;
-      font-size: 1.02rem;
+      border-radius: 12px;
+      font-size: 1rem;
       font-weight: 700;
       cursor: pointer;
       background: var(--accent);
       color: var(--accent-ink);
-      transition: transform 100ms ease, opacity 140ms ease, background 140ms ease;
+      transition: transform 100ms ease, opacity 140ms ease;
     }
 
     .primary-btn:active {
       transform: scale(0.985);
     }
 
-    .primary-btn.active {
-      background: #ef4444;
-      color: #ffffff;
+    .primary-btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
     }
 
-    .primary-btn:disabled {
-      opacity: 0.65;
-      cursor: wait;
+    .stop-btn {
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--danger);
+      background: var(--card);
+      color: var(--danger);
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 120ms ease, transform 100ms ease;
+    }
+
+    .stop-btn:active {
+      transform: scale(0.985);
     }
 
     .message {
       margin-top: 12px;
-      font-size: 0.88rem;
+      font-size: 0.8rem;
       color: var(--muted);
       min-height: 1.25em;
     }
@@ -196,7 +250,124 @@
       color: var(--danger);
     }
 
-    .meter-wrap {
+    /* Now Playing Card (matches Android MainActivity connectedGroup) */
+    .player-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .player-source {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--accent);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .spec-pill {
+      font-size: 0.7rem;
+      color: var(--muted);
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 9px;
+      white-space: nowrap;
+    }
+
+    .track-title {
+      margin: 10px 0 0;
+      font-size: 1.18rem;
+      font-weight: 700;
+      line-height: 1.3;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .track-artist {
+      margin: 3px 0 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seek-section {
+      margin-top: 14px;
+    }
+
+    .seek-slider {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
+      height: 24px;
+    }
+
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .transport-row {
+      display: grid;
+      grid-template-columns: 1fr 1.8fr 1fr;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .jump-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .ctrl-btn {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 90ms ease, opacity 120ms ease;
+    }
+
+    .ctrl-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    .ctrl-btn:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+
+    .ctrl-btn.accent {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+      font-size: 0.94rem;
+    }
+
+    .divider {
+      height: 1px;
+      background: var(--border);
+      margin: 14px 0;
+    }
+
+    /* Compact Audio Level & Volume bar inside connected view */
+    .audio-strip {
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -204,9 +375,9 @@
 
     canvas#meter {
       width: 100%;
-      height: 44px;
+      height: 36px;
       border-radius: 10px;
-      background: var(--surface-2);
+      background: var(--elevated);
       border: 1px solid var(--border);
       display: block;
     }
@@ -218,35 +389,113 @@
     }
 
     .mute-btn {
-      padding: 8px 12px;
+      padding: 7px 11px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
+      background: var(--elevated);
       color: var(--text);
-      font-size: 0.85rem;
-      font-weight: 600;
+      font-size: 0.8rem;
+      font-weight: 700;
       cursor: pointer;
-      min-width: 72px;
+      min-width: 68px;
     }
 
     .mute-btn.muted {
       color: var(--danger);
-      border-color: rgba(248, 113, 113, 0.45);
+      border-color: var(--danger-border);
     }
 
-    input[type="range"] {
+    .vol-slider {
       flex: 1;
       accent-color: var(--accent);
       cursor: pointer;
-      height: 28px;
+      height: 24px;
     }
 
     .vol-readout {
-      min-width: 42px;
+      min-width: 38px;
       text-align: right;
-      font-size: 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
       color: var(--muted);
-      font-variant-numeric: tabular-nums;
+    }
+
+    /* Settings Accordion (matches Android collapsible Settings card) */
+    details.accordion {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    details.accordion summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 14px 18px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    details.accordion summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .acc-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      flex: 1;
+    }
+
+    .acc-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .acc-chev {
+      font-size: 0.9rem;
+      color: var(--muted);
+      transition: transform 150ms ease;
+    }
+
+    details.accordion[open] .acc-chev {
+      transform: rotate(180deg);
+    }
+
+    .acc-body {
+      padding: 0 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .switch-copy strong {
+      display: block;
+      font-size: 0.88rem;
+    }
+
+    .switch-copy span {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .switch-input {
+      width: 42px;
+      height: 24px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
     }
 
     .presets {
@@ -259,33 +508,26 @@
       padding: 9px 6px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
+      background: var(--elevated);
       color: var(--muted);
-      font-size: 0.82rem;
-      font-weight: 600;
+      font-size: 0.78rem;
+      font-weight: 700;
       cursor: pointer;
       text-align: center;
     }
 
     .preset-btn.selected {
-      color: var(--accent);
-      border-color: rgba(94, 234, 212, 0.55);
-      background: rgba(94, 234, 212, 0.12);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+      background: var(--accent);
     }
 
     .stats {
       display: flex;
       justify-content: space-between;
-      font-size: 0.8rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
       color: var(--muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .hint {
-      font-size: 0.8rem;
-      color: var(--muted);
-      text-align: center;
-      padding: 0 8px;
     }
   </style>
 </head>
@@ -294,7 +536,7 @@
     <section class="card header">
       <div class="brand">
         <h1>Auspix</h1>
-        <p id="hostLabel">Wi-Fi Web Speaker</p>
+        <p id="hostLabel">Audio &amp; Media Remote</p>
       </div>
       <div id="statusBadge" class="badge">
         <span class="dot"></span>
@@ -302,7 +544,8 @@
       </div>
     </section>
 
-    <section class="card">
+    <!-- State 1: Setup / PIN entry -->
+    <section id="setupGroup" class="card">
       <label class="field-label" for="pinInput">6-Digit Session PIN</label>
       <input
         id="pinInput"
@@ -318,30 +561,82 @@
       <div id="messageBox" class="message">Enter the PIN shown on your PC or scan the QR code.</div>
     </section>
 
-    <section class="card meter-wrap">
-      <span class="field-label" style="margin-bottom: 0;">Level &amp; Volume</span>
-      <canvas id="meter" width="400" height="44"></canvas>
-      <div class="control-row">
-        <button id="muteBtn" class="mute-btn" type="button">Mute</button>
-        <input id="volumeSlider" type="range" min="0" max="100" value="100" aria-label="Volume">
-        <span id="volumeLabel" class="vol-readout">100%</span>
+    <!-- State 2: Connected / Now Playing (auto-focused on connect) -->
+    <section id="connectedGroup" class="card hidden">
+      <div class="player-meta">
+        <span id="mediaPlayer" class="player-source">PC Media</span>
+        <span id="formatStat" class="spec-pill">48 kHz · Stereo</span>
+      </div>
+
+      <h2 id="mediaTitle" class="track-title">No active media player</h2>
+      <p id="mediaArtist" class="track-artist hidden"></p>
+
+      <div id="seekSection" class="seek-section hidden">
+        <input id="seekBar" class="seek-slider" type="range" min="0" max="1000" value="0" aria-label="Seek">
+        <div class="time-row">
+          <span id="posTime">0:00</span>
+          <span id="durTime">0:00</span>
+        </div>
+      </div>
+
+      <div class="transport-row">
+        <button id="prevBtn" class="ctrl-btn" type="button" disabled>Prev</button>
+        <button id="playPauseBtn" class="ctrl-btn accent" type="button" disabled>Play / Pause</button>
+        <button id="nextBtn" class="ctrl-btn" type="button" disabled>Next</button>
+      </div>
+
+      <div id="seekJumpRow" class="jump-row hidden">
+        <button id="rewindBtn" class="ctrl-btn" type="button">-10s</button>
+        <button id="forwardBtn" class="ctrl-btn" type="button">+10s</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="audio-strip">
+        <canvas id="meter" width="400" height="36"></canvas>
+        <div class="control-row">
+          <button id="muteBtn" class="mute-btn" type="button">Mute</button>
+          <input id="volumeSlider" class="vol-slider" type="range" min="0" max="100" value="100" aria-label="Volume">
+          <span id="volumeLabel" class="vol-readout">100%</span>
+        </div>
       </div>
     </section>
 
-    <section class="card meter-wrap">
-      <span class="field-label" style="margin-bottom: 0;">Buffer Preset</span>
-      <div class="presets">
-        <button class="preset-btn" type="button" data-ms="40">Low 40ms</button>
-        <button class="preset-btn selected" type="button" data-ms="80">Balanced 80ms</button>
-        <button class="preset-btn" type="button" data-ms="140">Smooth 140ms</button>
-      </div>
-      <div class="stats">
-        <span id="formatStat">48 kHz · Stereo PCM</span>
-        <span id="bufferStat">Buffer: 0 ms · Dropped: 0</span>
-      </div>
-    </section>
+    <!-- Collapsible Settings Accordion -->
+    <details id="settingsAccordion" class="accordion">
+      <summary>
+        <span class="acc-title">Settings</span>
+        <span id="settingsMeta" class="acc-meta">Balanced 80ms</span>
+        <span class="acc-chev">▾</span>
+      </summary>
+      <div class="acc-body">
+        <div class="divider" style="margin: 0;"></div>
 
-    <p class="hint">Speaker-only mode over local Wi-Fi. Keep this tab open while listening.</p>
+        <label class="switch-row">
+          <span class="switch-copy">
+            <strong>Show Seek Controls</strong>
+            <span>Show timeline scrubber and ±10s skip when PC player supports seeking</span>
+          </span>
+          <input id="showSeekToggle" class="switch-input" type="checkbox" checked>
+        </label>
+
+        <div>
+          <span class="field-label">Buffer Preset</span>
+          <div class="presets">
+            <button class="preset-btn" type="button" data-ms="40" data-label="Low 40ms">Low 40ms</button>
+            <button class="preset-btn selected" type="button" data-ms="80" data-label="Balanced 80ms">Balanced 80ms</button>
+            <button class="preset-btn" type="button" data-ms="140" data-label="Smooth 140ms">Smooth 140ms</button>
+          </div>
+        </div>
+
+        <div class="stats">
+          <span id="bufferStat">Buffer: 0 ms · Dropped: 0</span>
+          <span>Wi-Fi Speaker</span>
+        </div>
+      </div>
+    </details>
+
+    <button id="disconnectBtn" class="stop-btn hidden" type="button">Stop Listening</button>
   </main>
 
   <script>
@@ -480,6 +775,9 @@
       var hostLabel = document.getElementById("hostLabel");
       var statusBadge = document.getElementById("statusBadge");
       var statusText = document.getElementById("statusText");
+      var setupGroup = document.getElementById("setupGroup");
+      var connectedGroup = document.getElementById("connectedGroup");
+      var disconnectBtn = document.getElementById("disconnectBtn");
       var pinInput = document.getElementById("pinInput");
       var toggleBtn = document.getElementById("toggleBtn");
       var messageBox = document.getElementById("messageBox");
@@ -490,7 +788,23 @@
       var volumeLabel = document.getElementById("volumeLabel");
       var formatStat = document.getElementById("formatStat");
       var bufferStat = document.getElementById("bufferStat");
+      var settingsMeta = document.getElementById("settingsMeta");
+      var showSeekToggle = document.getElementById("showSeekToggle");
       var presetBtns = document.querySelectorAll(".preset-btn");
+
+      var mediaPlayerEl = document.getElementById("mediaPlayer");
+      var mediaTitleEl = document.getElementById("mediaTitle");
+      var mediaArtistEl = document.getElementById("mediaArtist");
+      var seekSection = document.getElementById("seekSection");
+      var seekBar = document.getElementById("seekBar");
+      var posTimeEl = document.getElementById("posTime");
+      var durTimeEl = document.getElementById("durTime");
+      var prevBtn = document.getElementById("prevBtn");
+      var playPauseBtn = document.getElementById("playPauseBtn");
+      var nextBtn = document.getElementById("nextBtn");
+      var seekJumpRow = document.getElementById("seekJumpRow");
+      var rewindBtn = document.getElementById("rewindBtn");
+      var forwardBtn = document.getElementById("forwardBtn");
 
       var ws = null;
       var audioCtx = null;
@@ -498,14 +812,53 @@
       var analyser = null;
       var wakeLock = null;
       var rafId = 0;
+      var tickTimer = 0;
       var active = false;
+      var connected = false;
       var muted = false;
+      var userSeeking = false;
+      var showSeek = true;
       var targetBufferSec = 0.08;
       var streamSampleRate = 48000;
       var streamChannels = 2;
       var nextPlayTime = 0;
       var droppedFrames = 0;
       var freqData = null;
+      var remoteHostName = "";
+
+      var mediaState = {
+        hasPlayer: false,
+        state: "none",
+        canPlay: false,
+        canPause: false,
+        canSeek: false,
+        canNext: false,
+        canPrev: false,
+        positionMs: 0,
+        durationMs: 0,
+        rate: 1.0,
+        title: "",
+        artist: "",
+        player: "",
+        receivedAt: 0
+      };
+
+      try {
+        var savedSeek = localStorage.getItem("auspix_show_seek");
+        if (savedSeek !== null) {
+          showSeek = savedSeek !== "0";
+          showSeekToggle.checked = showSeek;
+        }
+      } catch (_) {}
+
+      function cssVar(name, fallback) {
+        try {
+          var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+          return v || fallback;
+        } catch (_) {
+          return fallback;
+        }
+      }
 
       function normalizePinValue(raw) {
         return String(raw || "").replace(/[^\d]/g, "").slice(0, 6);
@@ -543,6 +896,151 @@
         messageBox.className = isError ? "message error" : "message";
       }
 
+      function setConnectedView(isConn) {
+        connected = isConn;
+        setupGroup.classList.toggle("hidden", isConn);
+        connectedGroup.classList.toggle("hidden", !isConn);
+        disconnectBtn.classList.toggle("hidden", !isConn);
+        if (!isConn) {
+          stopProgressTicker();
+        }
+      }
+
+      function formatTimeMs(ms) {
+        var totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+        var h = Math.floor(totalSec / 3600);
+        var m = Math.floor((totalSec % 3600) / 60);
+        var s = totalSec % 60;
+        var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+        return h > 0 ? h + ":" + pad(m) + ":" + pad(s) : m + ":" + pad(s);
+      }
+
+      function estimatedPositionMs() {
+        var base = Math.max(0, mediaState.positionMs || 0);
+        var dur = Math.max(0, mediaState.durationMs || 0);
+        if (mediaState.state !== "playing") {
+          return dur > 0 ? Math.min(base, dur) : base;
+        }
+        var elapsed = Math.max(0, performance.now() - (mediaState.receivedAt || performance.now()));
+        var pos = base + elapsed * (mediaState.rate || 1.0);
+        return dur > 0 ? Math.min(pos, dur) : pos;
+      }
+
+      function sendMediaCmd(cmd, argMs) {
+        if (!ws || ws.readyState !== 1) return;
+        var payload = { type: "cmd", cmd: cmd };
+        if (typeof argMs === "number") {
+          payload.argMs = Math.round(argMs);
+        }
+        try {
+          ws.send(JSON.stringify(payload));
+        } catch (_) {}
+      }
+
+      function syncBrowserMediaSession() {
+        if (!("mediaSession" in navigator)) return;
+        try {
+          if (typeof MediaMetadata !== "undefined") {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: mediaState.title || "Auspix Web Speaker",
+              artist: mediaState.artist || mediaState.player || remoteHostName || "Omarchy Desktop",
+              album: mediaState.player || ""
+            });
+          }
+          navigator.mediaSession.playbackState = mediaState.state === "paused" ? "paused" : "playing";
+
+          var safeSetHandler = function (action, fn) {
+            try { navigator.mediaSession.setActionHandler(action, fn); } catch (_) {}
+          };
+          var canToggle = mediaState.hasPlayer && (mediaState.canPlay || mediaState.canPause);
+          safeSetHandler("play", canToggle ? function () { sendMediaCmd("play"); } : null);
+          safeSetHandler("pause", canToggle ? function () { sendMediaCmd("pause"); } : null);
+          safeSetHandler("previoustrack", mediaState.hasPlayer && mediaState.canPrev ? function () { sendMediaCmd("prev"); } : null);
+          safeSetHandler("nexttrack", mediaState.hasPlayer && mediaState.canNext ? function () { sendMediaCmd("next"); } : null);
+          var allowSeek = showSeek && mediaState.hasPlayer && mediaState.canSeek;
+          safeSetHandler("seekto", allowSeek ? function (d) {
+            if (d && typeof d.seekTime === "number") {
+              sendMediaCmd("seek_abs", Math.max(0, d.seekTime * 1000));
+            }
+          } : null);
+          safeSetHandler("seekbackward", allowSeek ? function () { sendMediaCmd("seek_rel", -10000); } : null);
+          safeSetHandler("seekforward", allowSeek ? function () { sendMediaCmd("seek_rel", 10000); } : null);
+
+          if (allowSeek && mediaState.durationMs > 0 && typeof navigator.mediaSession.setPositionState === "function") {
+            var durSec = mediaState.durationMs / 1000;
+            var posSec = Math.min(durSec, Math.max(0, estimatedPositionMs() / 1000));
+            navigator.mediaSession.setPositionState({
+              duration: durSec,
+              playbackRate: mediaState.rate || 1.0,
+              position: posSec
+            });
+          }
+        } catch (_) {}
+      }
+
+      function stopProgressTicker() {
+        if (tickTimer) {
+          window.clearInterval(tickTimer);
+          tickTimer = 0;
+        }
+      }
+
+      function updateSeekProgress() {
+        if (userSeeking || !mediaState.durationMs) return;
+        var pos = estimatedPositionMs();
+        posTimeEl.textContent = formatTimeMs(pos);
+        seekBar.value = String(Math.min(1000, Math.max(0, Math.round((pos * 1000) / mediaState.durationMs))));
+      }
+
+      function renderMedia() {
+        if (!connected) return;
+        if (!mediaState.hasPlayer) {
+          mediaPlayerEl.textContent = "PC Media";
+          mediaTitleEl.textContent = "No active media player";
+          mediaArtistEl.classList.add("hidden");
+          seekSection.classList.add("hidden");
+          seekJumpRow.classList.add("hidden");
+          prevBtn.disabled = true;
+          nextBtn.disabled = true;
+          playPauseBtn.disabled = true;
+          playPauseBtn.textContent = "Play / Pause";
+          stopProgressTicker();
+          syncBrowserMediaSession();
+          return;
+        }
+
+        mediaPlayerEl.textContent = mediaState.player || "PC Media";
+        mediaTitleEl.textContent = mediaState.title || "Active Media";
+        if (mediaState.artist) {
+          mediaArtistEl.textContent = mediaState.artist;
+          mediaArtistEl.classList.remove("hidden");
+        } else {
+          mediaArtistEl.classList.add("hidden");
+        }
+
+        var canToggle = mediaState.canPlay || mediaState.canPause;
+        playPauseBtn.disabled = !canToggle;
+        playPauseBtn.textContent = mediaState.state === "playing" ? "Pause" : "Play";
+        prevBtn.disabled = !mediaState.canPrev;
+        nextBtn.disabled = !mediaState.canNext;
+
+        var seekEnabled = showSeek && mediaState.canSeek;
+        var showBar = seekEnabled && mediaState.durationMs > 0;
+        seekSection.classList.toggle("hidden", !showBar);
+        seekJumpRow.classList.toggle("hidden", !seekEnabled);
+
+        if (showBar) {
+          durTimeEl.textContent = formatTimeMs(mediaState.durationMs);
+          updateSeekProgress();
+        }
+
+        stopProgressTicker();
+        if (showBar && mediaState.state === "playing") {
+          tickTimer = window.setInterval(updateSeekProgress, 500);
+        }
+        syncBrowserMediaSession();
+      }
+
       function updateGain() {
         var vol = Number(volumeSlider.value) || 0;
         volumeLabel.textContent = vol + "%";
@@ -555,7 +1053,7 @@
 
       function clearMeter() {
         meterCtx.clearRect(0, 0, meterCanvas.width, meterCanvas.height);
-        meterCtx.fillStyle = "rgba(94, 234, 212, 0.14)";
+        meterCtx.fillStyle = cssVar("--border", "#2d323b");
         meterCtx.fillRect(0, meterCanvas.height - 3, meterCanvas.width, 3);
       }
 
@@ -571,13 +1069,15 @@
         var h = meterCanvas.height;
         meterCtx.clearRect(0, 0, w, h);
 
+        var barColor = cssVar("--accent", "#ffd60a");
+        var peakColor = cssVar("--live", "#34c759");
         var bars = 28;
         var step = Math.max(1, Math.floor(freqData.length / bars));
         var barW = (w - (bars - 1) * 3) / bars;
         for (var i = 0; i < bars; i++) {
           var v = freqData[i * step] / 255;
           var barH = Math.max(3, Math.round(v * (h - 6)));
-          meterCtx.fillStyle = v > 0.78 ? "#fbbf24" : "#5eead4";
+          meterCtx.fillStyle = v > 0.8 ? peakColor : barColor;
           meterCtx.fillRect(i * (barW + 3), h - barH, barW, barH);
         }
 
@@ -588,6 +1088,7 @@
 
       function stopSession(statusKind, statusLabel, messageText, isError) {
         active = false;
+        setConnectedView(false);
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
@@ -599,14 +1100,10 @@
           socket.onmessage = null;
           socket.onerror = null;
           socket.onclose = null;
-          try {
-            socket.close(1000, "client stopped");
-          } catch (_) {}
+          try { socket.close(1000, "client stopped"); } catch (_) {}
         }
         if (wakeLock) {
-          try {
-            wakeLock.release();
-          } catch (_) {}
+          try { wakeLock.release(); } catch (_) {}
           wakeLock = null;
         }
         if (audioCtx) {
@@ -614,16 +1111,15 @@
           audioCtx = null;
           gainNode = null;
           analyser = null;
-          try {
-            ctx.close();
-          } catch (_) {}
+          try { ctx.close(); } catch (_) {}
         }
 
         nextPlayTime = 0;
+        mediaState.hasPlayer = false;
         pinInput.disabled = false;
         toggleBtn.disabled = false;
-        toggleBtn.classList.remove("active");
         toggleBtn.textContent = "Start Listening";
+        hostLabel.textContent = "Audio & Media Remote";
         clearMeter();
         bufferStat.textContent = "Buffer: 0 ms · Dropped: " + droppedFrames;
         setStatus(statusKind || "", statusLabel || "Ready");
@@ -685,9 +1181,7 @@
         }
 
         if (navigator.audioSession) {
-          try {
-            navigator.audioSession.type = "playback";
-          } catch (_) {}
+          try { navigator.audioSession.type = "playback"; } catch (_) {}
         }
 
         try {
@@ -703,7 +1197,6 @@
         analyser.connect(audioCtx.destination);
         updateGain();
 
-        // Unlock Web Audio synchronously inside user gesture (required by iOS Safari).
         if (audioCtx.state === "suspended") {
           audioCtx.resume().catch(function () {});
         }
@@ -721,22 +1214,12 @@
           }).catch(function () {});
         }
 
-        if ("mediaSession" in navigator && typeof MediaMetadata !== "undefined") {
-          try {
-            navigator.mediaSession.metadata = new MediaMetadata({
-              title: "Auspix Web Speaker",
-              artist: hostLabel.textContent || "Omarchy Desktop"
-            });
-            navigator.mediaSession.playbackState = "playing";
-          } catch (_) {}
-        }
-
         active = true;
         droppedFrames = 0;
         nextPlayTime = 0;
         pinInput.disabled = true;
-        toggleBtn.classList.add("active");
-        toggleBtn.textContent = "Stop";
+        toggleBtn.disabled = true;
+        toggleBtn.textContent = "Connecting…";
         setStatus("connecting", "Connecting…");
         setMessage("Authenticating with PC…", false);
 
@@ -755,9 +1238,10 @@
             if (msg.type === "challenge") {
               streamSampleRate = Number(msg.sampleRate) || 48000;
               streamChannels = Number(msg.channels) || 2;
-              formatStat.textContent = Math.round(streamSampleRate / 1000) + " kHz · " + (streamChannels === 1 ? "Mono" : "Stereo") + " PCM";
+              formatStat.textContent = Math.round(streamSampleRate / 1000) + " kHz · " + (streamChannels === 1 ? "Mono" : "Stereo");
               if (msg.host) {
-                hostLabel.textContent = "Streaming from " + msg.host;
+                remoteHostName = msg.host;
+                hostLabel.textContent = "Speaker · " + msg.host;
               }
               var mac = hmacSha256Hex(pin, String(msg.nonce || ""));
               ws.send(JSON.stringify({
@@ -767,11 +1251,30 @@
               }));
             } else if (msg.type === "ok") {
               nextPlayTime = 0;
-              setStatus("streaming", "Streaming");
-              setMessage("Playing PC audio on this device.", false);
+              setStatus("streaming", "Live");
+              setConnectedView(true);
+              renderMedia();
               if (!rafId) {
                 rafId = window.requestAnimationFrame(renderLoop);
               }
+            } else if (msg.type === "media") {
+              mediaState = {
+                hasPlayer: Boolean(msg.hasPlayer),
+                state: String(msg.state || "none"),
+                canPlay: Boolean(msg.canPlay),
+                canPause: Boolean(msg.canPause),
+                canSeek: Boolean(msg.canSeek),
+                canNext: Boolean(msg.canNext),
+                canPrev: Boolean(msg.canPrev),
+                positionMs: Number(msg.positionMs) || 0,
+                durationMs: Number(msg.durationMs) || 0,
+                rate: Number(msg.rate) || 1.0,
+                title: String(msg.title || ""),
+                artist: String(msg.artist || ""),
+                player: String(msg.player || ""),
+                receivedAt: performance.now()
+              };
+              renderMedia();
             } else if (msg.type === "error") {
               stopSession("error", "Error", msg.message || "Connection rejected.", true);
             } else if (msg.type === "replaced") {
@@ -787,7 +1290,7 @@
 
         ws.onerror = function () {
           if (active) {
-            stopSession("error", "Connection Error", "WebSocket connection failed.", true);
+            stopSession("error", "Error", "WebSocket connection failed.", true);
           }
         };
 
@@ -814,11 +1317,39 @@
       });
 
       toggleBtn.addEventListener("click", function () {
-        if (active) {
-          stopSession("", "Stopped", "Stopped listening.", false);
-        } else {
-          startSession();
+        if (!active) startSession();
+      });
+
+      disconnectBtn.addEventListener("click", function () {
+        stopSession("", "Stopped", "Stopped listening.", false);
+      });
+
+      playPauseBtn.addEventListener("click", function () { sendMediaCmd("play_pause"); });
+      prevBtn.addEventListener("click", function () { sendMediaCmd("prev"); });
+      nextBtn.addEventListener("click", function () { sendMediaCmd("next"); });
+      rewindBtn.addEventListener("click", function () { sendMediaCmd("seek_rel", -10000); });
+      forwardBtn.addEventListener("click", function () { sendMediaCmd("seek_rel", 10000); });
+
+      seekBar.addEventListener("input", function () {
+        userSeeking = true;
+        if (mediaState.durationMs > 0) {
+          var targetMs = (mediaState.durationMs * Number(seekBar.value)) / 1000;
+          posTimeEl.textContent = formatTimeMs(targetMs);
         }
+      });
+
+      seekBar.addEventListener("change", function () {
+        userSeeking = false;
+        if (mediaState.durationMs > 0) {
+          var targetMs = (mediaState.durationMs * Number(seekBar.value)) / 1000;
+          sendMediaCmd("seek_abs", targetMs);
+        }
+      });
+
+      showSeekToggle.addEventListener("change", function () {
+        showSeek = Boolean(showSeekToggle.checked);
+        try { localStorage.setItem("auspix_show_seek", showSeek ? "1" : "0"); } catch (_) {}
+        renderMedia();
       });
 
       muteBtn.addEventListener("click", function () {
@@ -832,6 +1363,7 @@
         presetBtns[i].addEventListener("click", function () {
           var ms = Number(this.getAttribute("data-ms")) || 80;
           targetBufferSec = ms / 1000;
+          settingsMeta.textContent = this.getAttribute("data-label") || (ms + "ms");
           for (var j = 0; j < presetBtns.length; j++) {
             presetBtns[j].classList.toggle("selected", presetBtns[j] === this);
           }

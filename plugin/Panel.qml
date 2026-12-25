@@ -414,6 +414,18 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
+
+                Button {
+                  width: parent.width
+                  visible: root.isWaiting
+                  text: strings.t("action.allowUfw").arg(Model.extractWebPort(root.auspixState.webUrl))
+                  bordered: true
+                  foreground: root.foreground
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onClicked: if (root.hostWidget) root.hostWidget.allowUfwPort(root.auspixState.webUrl)
+                }
               }
 
               Text {

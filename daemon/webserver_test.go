@@ -1,5 +1,3 @@
-//go:build webserve
-
 package main
 
 import (
@@ -300,5 +298,107 @@ func TestWebServerStreamsPCMAndCleansUpAndReplacesClient(t *testing.T) {
 	case <-disconnectedCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for OnDisconnected callback")
+	}
+}
+
+func TestWebServerMediaControlsRoundTrip(t *testing.T) {
+	pcm := bytes.Repeat([]byte{0x01, 0x02, 0x03, 0x04}, 960)
+	src := newMockWebAudioSource(pcm)
+	fakeMedia := newFakeMediaBridge(MediaState{
+		Flags:         MediaFlagHasPlayer | MediaFlagCanPlay | MediaFlagCanPause | MediaFlagCanSeek | MediaFlagCanNext,
+		PlaybackState: PlaybackPlaying,
+		PositionUs:    15_000_000,
+		DurationUs:    120_000_000,
+		RateMilli:     1000,
+		Title:         "Web Track",
+		Artist:        "Web Artist",
+		PlayerName:    "Browser",
+	})
+
+	wsrv := NewWebServer(WebServerConfig{
+		Pin:          "482913",
+		HostLabel:    "test-pc",
+		AudioFactory: func() webAudioSource { return src },
+		MediaFactory: func(context.Context) MediaBridge { return fakeMedia },
+	})
+	defer wsrv.Close()
+
+	srv := httptest.NewServer(wsrv.Handler())
+	defer srv.Close()
+
+	conn, br := dialTestWS(t, srv.URL, srv.URL)
+	defer conn.Close()
+
+	_, payload, err := readServerFrame(br)
+	if err != nil {
+		t.Fatalf("read challenge: %v", err)
+	}
+	var ch wsChallengeMsg
+	if err := json.Unmarshal(payload, &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+	authBytes, _ := json.Marshal(wsAuthMsg{
+		Type:   "auth",
+		MAC:    ComputeWebAuthMAC("482913", ch.Nonce),
+		Device: "Test Browser",
+	})
+	if err := writeMaskedClientFrame(conn, true, wsOpText, authBytes); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	op, okPayload, err := readServerFrame(br)
+	if err != nil || op != wsOpText || !strings.Contains(string(okPayload), `"ok"`) {
+		t.Fatalf("expected ok, got op=%d payload=%q err=%v", op, string(okPayload), err)
+	}
+
+	// Send play_pause and seek_abs commands from browser.
+	cmd1, _ := json.Marshal(wsClientCmdMsg{Type: "cmd", Cmd: "play_pause"})
+	if err := writeMaskedClientFrame(conn, true, wsOpText, cmd1); err != nil {
+		t.Fatalf("write play_pause: %v", err)
+	}
+	cmd2, _ := json.Marshal(wsClientCmdMsg{Type: "cmd", Cmd: "seek_abs", ArgMs: 42000})
+	if err := writeMaskedClientFrame(conn, true, wsOpText, cmd2); err != nil {
+		t.Fatalf("write seek_abs: %v", err)
+	}
+
+	// Verify browser receives media JSON frame alongside binary PCM.
+	gotMedia := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !gotMedia {
+		op, frame, err := readServerFrame(br)
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		if op == wsOpText && strings.Contains(string(frame), `"media"`) {
+			var m wsMediaStateMsg
+			if err := json.Unmarshal(frame, &m); err != nil {
+				t.Fatalf("unmarshal media: %v", err)
+			}
+			if m.Title == "Web Track" && m.State == "playing" && m.CanSeek && m.DurationMs == 120000 {
+				gotMedia = true
+			}
+		}
+	}
+	if !gotMedia {
+		t.Fatal("did not receive expected media state JSON over WebSocket")
+	}
+
+	// Verify both commands reached MediaBridge.
+	gotPlayPause := false
+	gotSeek := false
+	for i := 0; i < 2; i++ {
+		select {
+		case c := <-fakeMedia.cmds:
+			if c.Cmd == MediaCmdPlayPause {
+				gotPlayPause = true
+			}
+			if c.Cmd == MediaCmdSeekAbsolute && c.Arg == 42_000_000 {
+				gotSeek = true
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for WebSocket media commands")
+		}
+	}
+	if !gotPlayPause || !gotSeek {
+		t.Fatalf("expected play_pause=%v seek=%v", gotPlayPause, gotSeek)
 	}
 }

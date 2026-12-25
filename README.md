@@ -3,9 +3,9 @@
 Use your Android device as a desktop **speaker**, **microphone**, or **both** over USB or Wi-Fi from Omarchy — or use **any phone/device browser over Wi-Fi** as a **speaker** with no app install.
 
 Auspix consists of three minimal components:
-- **`daemon/`** (`auspix`): a Go CLI and detached audio daemon that creates temporary PipeWire/PulseAudio virtual devices (`Auspix_Speaker` sink and/or `Auspix_Mic` source), captures/plays 48 kHz 16-bit PCM, streams bidirectionally to the Android app over TCP, and serves the Wi-Fi **Web Speaker** UI over HTTP/WebSocket (`port 48211`).
+- **`daemon/`** (`auspix`): a single unified Go CLI and detached audio daemon that creates temporary PipeWire/PulseAudio virtual devices (`Auspix_Speaker` sink and/or `Auspix_Mic` source), captures/plays 48 kHz 16-bit PCM, watches Linux MPRIS2 media players over session D-Bus (event-driven, zero polling) for remote Play/Pause/Seek, streams bidirectionally to the Android app over TCP (`port 48210`), and serves the Wi-Fi **Web Speaker** UI over HTTP/WebSocket (`port 48211`).
 - **`plugin/`** (`shakilnwz.auspix`): an Omarchy shell bar widget that follows your theme and lets you choose `Speaker`, `Mic`, or `Both`, connect over USB or Wi-Fi, or start **Web Speaker** with a QR code and PIN.
-- **`android/`** (`dev.auspix.speaker`): a lightweight Kotlin Android app that listens on TCP port `48210`, advertises itself via mDNS (`_auspix._tcp.`), guards Wi-Fi connections with a 6-digit PIN + per-PC Allow/Deny approval, plays incoming speaker audio with `AudioTrack`, and captures phone mic audio with `AudioRecord` (using `VOICE_COMMUNICATION` + Android's `AcousticEchoCanceler` and `NoiseSuppressor` when both speaker and mic are active).
+- **`android/`** (`dev.auspix.speaker`): a lightweight zero-dependency Kotlin Android app that listens on TCP port `48210`, advertises itself via mDNS (`_auspix._tcp.`), guards Wi-Fi connections with a 6-digit PIN + per-PC Allow/Deny approval, plays stereo speaker audio through Android's standard media mixer with `AudioEffect` session broadcasts (respecting phone Equalizer / Dolby Atmos / Samsung SoundAlive), provides native in-app + lockscreen/headset `MediaSession` Play/Pause & optional Seek controls, and supports `Both` (Speaker + Mic) with AEC, Noise Suppression, and a live **Loudspeaker** toggle.
 
 ## Security & Multi-Device Behavior
 
@@ -17,22 +17,16 @@ Auspix consists of three minimal components:
 
 ## Quick Install
 
-Install the latest **lean** release (USB + Wi-Fi Android app) on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
+Install the latest unified release (USB + Wi-Fi Android app + Wi-Fi browser **Web Speaker**) on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
 
 ```bash
 curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh
 ```
 
-Install the **webserve** release (includes everything: USB + Wi-Fi Android app + Wi-Fi browser **Web Speaker**):
-
-```bash
-curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --webserve
-```
-
 To pin a specific release version:
 
 ```bash
-curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --version v1.2.0
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --version v1.4.0
 ```
 
 This downloads the prebuilt static `auspix` binary, Omarchy plugin, and Android APK for your architecture, verifies SHA-256 checksums against `checksums.txt`, installs `auspix` to `~/.local/bin/auspix`, copies the APK to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
@@ -50,11 +44,10 @@ This stops Auspix and removes `~/.local/bin/auspix`, `~/.local/share/auspix`, an
 ```bash
 git clone https://github.com/shakilnwz/auspix.git
 cd auspix
-./install.sh            # Lean build (USB + Wi-Fi Android)
-./install.sh --webserve # Full build (USB + Wi-Fi Android + Web Speaker)
+./install.sh
 ```
 
-This builds `daemon/auspix` with Go (`-tags webserve` when `--webserve` is passed), installs the binary, APK copy, and Omarchy plugin, validates the plugin, and places it on the Omarchy bar.
+This builds the unified `daemon/auspix` binary with Go (USB + Wi-Fi Android + Web Speaker), installs the binary, APK copy, and Omarchy plugin, validates the plugin, and places it on the Omarchy bar.
 
 ## Installing the Android App (Prebuilt APK)
 
@@ -87,11 +80,10 @@ When prompted on Android, allow **Microphone** permission if you plan to use `Mi
 3. On a new PC, tap **Allow** on the phone when prompted. Subsequent connects from the same PC remember both trust and the PIN.
 
 ### Web Speaker (Browser over Wi-Fi, Speaker-Only)
-Requires the `--webserve` build (`./install.sh --webserve` or `sh -s -- --webserve`):
 
 1. Click **Start Web Speaker** in the Omarchy bar popup (or run `auspix serve`).
 2. Scan the QR code with your phone camera (works on iPhone Safari, Android Chrome, or any modern browser — no app install required), or open the displayed `http://<pc-ip>:48211` URL and enter the 6-digit PIN.
-3. Tap **Start Listening** on your phone. Desktop audio switches to your phone speaker immediately and restores automatically when you stop or close the tab.
+3. Tap **Start Listening** on your phone. Desktop audio switches to your phone speaker immediately, Now Playing controls (Play/Pause, Prev/Next, and optional Seek) appear automatically, and audio restores when you stop or close the tab.
 4. If UFW blocks your phone from reaching the page, allow LAN access to port `48211` once:
    ```bash
    sudo ufw allow proto tcp from 192.168.0.0/16 to any port 48211
@@ -113,13 +105,10 @@ Requires the `--webserve` build (`./install.sh --webserve` or `sh -s -- --webser
 ## Building from Source & Testing
 
 ```bash
-# Go daemon unit + auth + bidirectional loopback tests (lean)
+# Go daemon unit + auth + MPRIS + bidirectional loopback + Web Speaker tests
 cd daemon && go test -count=1 -race -v ./...
 
-# Go daemon tests including Web Speaker (webserve)
-cd daemon && go test -tags webserve -count=1 -race -v ./...
-
-# Plugin JS model & sanitization tests
+# Plugin JS model, sanitization & Web UI HMAC tests
 node plugin/test/test_model.mjs
 
 # Rebuild the Android APK from source (optional)

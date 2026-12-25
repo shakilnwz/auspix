@@ -27,11 +27,10 @@ jobs:
           go-version: "stable"
           cache: false
 
-      - name: Run Go daemon tests (lean + webserve)
+      - name: Run Go daemon tests
         run: |
           cd daemon
           go test -count=1 -race ./...
-          go test -tags webserve -count=1 -race ./...
 
       - name: Run plugin tests
         run: node plugin/test/test_model.mjs

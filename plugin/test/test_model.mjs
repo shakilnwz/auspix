@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8");
 const Model = new Function(
-  source + "; return { normalizeDirection, sanitizeText, sanitizeWebUrl, sanitizeWebQr, validatePin, extractHost, defaultState, parseState, parseScan, validateWifiHost };"
+  source + "; return { normalizeDirection, sanitizeText, sanitizeWebUrl, sanitizeWebQr, extractWebPort, ufwSubnetForUrl, buildUfwAllowSpec, validatePin, extractHost, defaultState, parseState, parseScan, validateWifiHost };"
 )();
 
 test("normalizeDirection handles valid and invalid directions", () => {
@@ -205,4 +205,31 @@ test("web UI hmacSha256Hex matches Node crypto HMAC-SHA256", () => {
     const expected = createHmac("sha256", pin).update(nonce, "utf8").digest("hex");
     assert.equal(hmacFn(pin, nonce), expected, `HMAC mismatch for pin=${pin} nonce=${nonce}`);
   }
+});
+
+test("buildUfwAllowSpec derives safe RFC1918 subnet and bounded port", () => {
+  assert.deepEqual(Model.buildUfwAllowSpec("http://192.168.0.104:48211"), {
+    port: 48211,
+    subnet: "192.168.0.0/16",
+    command: "sudo ufw allow proto tcp from 192.168.0.0/16 to any port 48211 comment Auspix"
+  });
+
+  assert.deepEqual(Model.buildUfwAllowSpec("http://10.0.1.55:49000"), {
+    port: 49000,
+    subnet: "10.0.0.0/8",
+    command: "sudo ufw allow proto tcp from 10.0.0.0/8 to any port 49000 comment Auspix"
+  });
+
+  assert.deepEqual(Model.buildUfwAllowSpec("http://172.20.10.2:48211"), {
+    port: 48211,
+    subnet: "172.16.0.0/12",
+    command: "sudo ufw allow proto tcp from 172.16.0.0/12 to any port 48211 comment Auspix"
+  });
+
+  // Malicious / invalid input falls back strictly to safe defaults.
+  assert.deepEqual(Model.buildUfwAllowSpec("http://192.168.0.1:48211;rm -rf /"), {
+    port: 48211,
+    subnet: "192.168.0.0/16",
+    command: "sudo ufw allow proto tcp from 192.168.0.0/16 to any port 48211 comment Auspix"
+  });
 });
