@@ -54,7 +54,7 @@ func TestNormalizePin(t *testing.T) {
 }
 
 func TestEncodeDecodeHandshakeRoundTrip(t *testing.T) {
-	pkt := EncodeHandshake(48000, 2, 16, FlagSpeaker|FlagMic, 1, "client-123", "Omarchy Laptop")
+	pkt := EncodeHandshake(48000, 2, 16, FlagSpeaker|FlagMic|FlagControl, 1, "client-123", "Omarchy Laptop")
 	got, err := DecodeHandshake(bytes.NewReader(pkt))
 	if err != nil {
 		t.Fatalf("DecodeHandshake failed: %v", err)
@@ -65,7 +65,7 @@ func TestEncodeDecodeHandshakeRoundTrip(t *testing.T) {
 	if got.SampleRate != 48000 || got.SpeakerChannels != 2 || got.BitsPerSample != 16 {
 		t.Fatalf("unexpected audio fields: %+v", got)
 	}
-	if got.Flags != (FlagSpeaker|FlagMic) || got.MicChannels != 1 {
+	if got.Flags != (FlagSpeaker|FlagMic|FlagControl) || got.MicChannels != 1 {
 		t.Fatalf("unexpected flags/mic: %+v", got)
 	}
 	if got.ClientID != "client-123" || got.ClientName != "Omarchy Laptop" {
@@ -147,5 +147,51 @@ func TestAckError(t *testing.T) {
 		if err := AckError(code); err == nil {
 			t.Fatalf("expected error for ack 0x%02x", code)
 		}
+	}
+}
+
+func TestFrameAndMediaEncodeDecodeRoundTrip(t *testing.T) {
+	wantState := MediaState{
+		Flags:         MediaFlagHasPlayer | MediaFlagCanPlay | MediaFlagCanPause | MediaFlagCanSeek | MediaFlagCanNext,
+		PlaybackState: PlaybackPlaying,
+		PositionUs:    12_345_678,
+		DurationUs:    240_000_000,
+		RateMilli:     1250,
+		Title:         "Track Title 🎵",
+		Artist:        "Artist A, Artist B",
+		PlayerName:    "Zen Browser",
+	}
+	encoded := EncodeMediaState(wantState)
+	var wire bytes.Buffer
+	if err := WriteFrame(&wire, FrameMediaState, encoded); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	ft, n, err := ReadFrameHeader(&wire)
+	if err != nil {
+		t.Fatalf("ReadFrameHeader: %v", err)
+	}
+	if ft != FrameMediaState || n != len(encoded) {
+		t.Fatalf("unexpected header: type=0x%02x len=%d", ft, n)
+	}
+	buf := make([]byte, n)
+	if _, err := wire.Read(buf); err != nil {
+		t.Fatalf("read payload: %v", err)
+	}
+	gotState, err := DecodeMediaState(buf)
+	if err != nil {
+		t.Fatalf("DecodeMediaState: %v", err)
+	}
+	if gotState != wantState {
+		t.Fatalf("MediaState mismatch:\ngot  %+v\nwant %+v", gotState, wantState)
+	}
+
+	wantCmd := MediaCommand{Cmd: MediaCmdSeekRelative, Arg: -10_000_000}
+	cmdBytes := EncodeMediaCommand(wantCmd)
+	gotCmd, err := DecodeMediaCommand(cmdBytes[:])
+	if err != nil {
+		t.Fatalf("DecodeMediaCommand: %v", err)
+	}
+	if gotCmd != wantCmd {
+		t.Fatalf("MediaCommand mismatch: got %+v, want %+v", gotCmd, wantCmd)
 	}
 }

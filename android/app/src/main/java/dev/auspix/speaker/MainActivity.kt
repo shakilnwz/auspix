@@ -3,37 +3,71 @@ package dev.auspix.speaker
 import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.audiofx.AudioEffect
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
+import java.util.Locale
 
 class MainActivity : Activity() {
 
     private companion object {
         const val REQ_RUNTIME_PERMISSIONS = 1001
         const val REQ_MIC_ONLY = 1002
+        const val REQ_EQUALIZER = 1003
+        const val SEEK_BAR_MAX = 1000
+        const val SEEK_STEP_US = 10_000_000L
     }
 
     private lateinit var pairingStore: PairingStore
+    private lateinit var settingsStore: SettingsStore
 
     private lateinit var approvalCard: LinearLayout
     private lateinit var approvalBodyText: TextView
     private lateinit var approveButton: Button
     private lateinit var denyButton: Button
 
+    // Now Playing / Media Control card
+    private lateinit var mediaCard: LinearLayout
+    private lateinit var mediaPlayerText: TextView
+    private lateinit var mediaTitleText: TextView
+    private lateinit var mediaArtistText: TextView
+    private lateinit var seekSection: LinearLayout
+    private lateinit var seekBar: SeekBar
+    private lateinit var posTimeText: TextView
+    private lateinit var durTimeText: TextView
+    private lateinit var rewindButton: Button
+    private lateinit var prevButton: Button
+    private lateinit var playPauseButton: Button
+    private lateinit var nextButton: Button
+    private lateinit var forwardButton: Button
+
+    // Connection / Security card
     private lateinit var statusDot: View
+    private lateinit var statusDotDrawable: GradientDrawable
     private lateinit var statusText: TextView
     private lateinit var addressText: TextView
     private lateinit var pinText: TextView
@@ -42,15 +76,40 @@ class MainActivity : Activity() {
     private lateinit var formatText: TextView
     private lateinit var micPermText: TextView
     private lateinit var grantMicButton: Button
+
+    // Audio & Controls settings card
+    private lateinit var loudspeakerSwitch: Switch
+    private lateinit var loudspeakerDescText: TextView
+    private lateinit var lowLatencySwitch: Switch
+    private lateinit var lowLatencyDescText: TextView
+    private lateinit var showSeekSwitch: Switch
+    private lateinit var eqButton: Button
+
     private lateinit var toggleButton: Button
+    private lateinit var toggleButtonDrawable: GradientDrawable
 
     private var activePendingRequestId: String? = null
+    private var latestMedia: RemoteMediaState = RemoteMediaState()
+    private var userSeeking = false
+    private var suppressSwitchCallbacks = false
+    private var networkCallbackRegistered = false
+
     private var accentColor: Int = Color.parseColor("#FFD60A")
     private var textColor: Int = Color.WHITE
     private var dimColor: Int = Color.parseColor("#9BA3B0")
     private var cardBgColor: Int = Color.parseColor("#1D2026")
     private var cardBorderColor: Int = Color.parseColor("#2E333D")
     private var darkMode: Boolean = true
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            updateSeekProgressOnly()
+            if (latestMedia.isPlaying && SpeakerService.currentState is SpeakerState.Connected) {
+                uiHandler.postDelayed(this, 500L)
+            }
+        }
+    }
 
     private val stateListener: (SpeakerState) -> Unit = { st ->
         renderState(st)
@@ -60,9 +119,29 @@ class MainActivity : Activity() {
         renderPendingApproval(pending)
     }
 
+    private val mediaListener: (RemoteMediaState) -> Unit = { media ->
+        latestMedia = media
+        renderMediaState(media)
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            uiHandler.post { refreshAddress() }
+        }
+
+        override fun onLost(network: Network) {
+            uiHandler.post { refreshAddress() }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            uiHandler.post { refreshAddress() }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pairingStore = PairingStore(this)
+        settingsStore = SettingsStore(this)
 
         val nightFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         darkMode = nightFlags != Configuration.UI_MODE_NIGHT_NO
@@ -79,10 +158,36 @@ class MainActivity : Activity() {
             isFillViewport = true
         }
 
+        val basePadH = dp(20)
+        val basePadTop = dp(24)
+        val basePadBottom = dp(28)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(40), dp(24), dp(32))
+            setPadding(basePadH, basePadTop, basePadH, basePadBottom)
+        }
+
+        // Handle Android 15+ edge-to-edge system bars and display cutout cleanly.
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(
+                    basePadH + sys.left,
+                    basePadTop + sys.top,
+                    basePadH + sys.right,
+                    basePadBottom + sys.bottom
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    basePadH + insets.systemWindowInsetLeft,
+                    basePadTop + insets.systemWindowInsetTop,
+                    basePadH + insets.systemWindowInsetRight,
+                    basePadBottom + insets.systemWindowInsetBottom
+                )
+            }
+            insets
         }
 
         val title = TextView(this).apply {
@@ -91,22 +196,59 @@ class MainActivity : Activity() {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(textColor)
         }
-        root.addView(title, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
+        root.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
             text = getString(R.string.subtitle)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(dimColor)
         }
-        root.addView(subtitle, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4); bottomMargin = dp(20) })
+        root.addView(subtitle, matchWrap().apply { topMargin = dp(4); bottomMargin = dp(18) })
 
-        // Pending PC connection approval card (hidden until a new PC requests access).
+        // 1. Pending PC connection approval card.
+        buildApprovalCard(root)
+
+        // 2. Unified Now Playing & Media Control card (visible while connected).
+        buildMediaCard(root)
+
+        // 3. Connection, Address, PIN & Permissions card.
+        buildStatusCard(root)
+
+        // 4. Audio & Playback Settings card (Loudspeaker, EQ / Low Latency, Optional Seek, System EQ).
+        buildSettingsCard(root)
+
+        // 5. Primary Start / Stop button.
+        toggleButtonDrawable = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+        }
+        toggleButton = Button(this).apply {
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+            background = toggleButtonDrawable
+            setOnClickListener { onToggleClicked() }
+        }
+        root.addView(toggleButton, matchWrap().apply { bottomMargin = dp(18) })
+
+        val hint = TextView(this).apply {
+            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Enter the 6-digit PIN on your PC and tap Allow for new PCs."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(dimColor)
+        }
+        root.addView(hint, matchWrap())
+
+        scroll.addView(root)
+        setContentView(scroll)
+
+        syncSettingsSwitches()
+        refreshAddress()
+        refreshSecurityInfo()
+        refreshMicStatus()
+        handleAutoStart(intent)
+    }
+
+    private fun buildApprovalCard(root: LinearLayout) {
         approvalCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -130,32 +272,16 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(dimColor)
         }
-        approvalCard.addView(approvalBodyText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(6); bottomMargin = dp(14) })
+        approvalCard.addView(approvalBodyText, matchWrap().apply { topMargin = dp(6); bottomMargin = dp(14) })
 
         val approvalActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
-        denyButton = Button(this).apply {
-            text = "Deny"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            background = GradientDrawable().apply {
-                setColor(cardBgColor)
-                setStroke(dp(1), cardBorderColor)
-                cornerRadius = dp(8).toFloat()
-            }
-            setTextColor(textColor)
-            setOnClickListener { respondApproval(false) }
-        }
-        approvalActions.addView(denyButton, LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply { marginEnd = dp(8) })
+        denyButton = makeOutlinedButton("Deny", 14f) { respondApproval(false) }
+        approvalActions.addView(denyButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
 
         approveButton = Button(this).apply {
             text = "Allow"
@@ -169,26 +295,163 @@ class MainActivity : Activity() {
             setTextColor(if (darkMode) Color.parseColor("#121418") else Color.WHITE)
             setOnClickListener { respondApproval(true) }
         }
-        approvalActions.addView(approveButton, LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ))
+        approvalActions.addView(approveButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         approvalCard.addView(approvalActions)
-        root.addView(approvalCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(16) })
+        root.addView(approvalCard, matchWrap().apply { bottomMargin = dp(14) })
+    }
 
+    private fun buildMediaCard(root: LinearLayout) {
+        mediaCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = makeCardBackground()
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        mediaPlayerText = TextView(this).apply {
+            text = "PC Media Control"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(accentColor)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        mediaCard.addView(mediaPlayerText, matchWrap())
+
+        mediaTitleText = TextView(this).apply {
+            text = "No active media player"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        mediaCard.addView(mediaTitleText, matchWrap().apply { topMargin = dp(4) })
+
+        mediaArtistText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(dimColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        mediaCard.addView(mediaArtistText, matchWrap().apply { topMargin = dp(2) })
+
+        // Optional Seek section (shown only when enabled and active player supports seeking).
+        seekSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        seekBar = SeekBar(this).apply {
+            max = SEEK_BAR_MAX
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && latestMedia.durationMs > 0L) {
+                        val targetMs = (latestMedia.durationMs * progress) / SEEK_BAR_MAX
+                        posTimeText.text = formatTimeMs(targetMs)
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    userSeeking = true
+                }
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    userSeeking = false
+                    val durMs = latestMedia.durationMs
+                    if (durMs > 0L && sb != null) {
+                        val targetUs = (durMs * sb.progress / SEEK_BAR_MAX) * 1000L
+                        SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_ABSOLUTE, targetUs)
+                    }
+                }
+            })
+        }
+        seekSection.addView(seekBar, matchWrap().apply { topMargin = dp(10) })
+
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        posTimeText = TextView(this).apply {
+            text = "0:00"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(dimColor)
+        }
+        timeRow.addView(posTimeText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        durTimeText = TextView(this).apply {
+            text = "0:00"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(dimColor)
+            gravity = Gravity.END
+        }
+        timeRow.addView(durTimeText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        seekSection.addView(timeRow, matchWrap().apply { topMargin = dp(2) })
+        mediaCard.addView(seekSection, matchWrap())
+
+        // Transport controls row.
+        val controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        rewindButton = makeOutlinedButton("-10s", 12f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_RELATIVE, -SEEK_STEP_US)
+        }
+        prevButton = makeOutlinedButton("Prev", 12f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_PREVIOUS)
+        }
+        playPauseButton = Button(this).apply {
+            text = "Play / Pause"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                setColor(accentColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            setTextColor(if (darkMode) Color.parseColor("#121418") else Color.WHITE)
+            setOnClickListener {
+                SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_PLAY_PAUSE)
+            }
+        }
+        nextButton = makeOutlinedButton("Next", 12f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_NEXT)
+        }
+        forwardButton = makeOutlinedButton("+10s", 12f) {
+            SpeakerService.sendMediaCommand(AuspixProtocol.MEDIA_CMD_SEEK_RELATIVE, SEEK_STEP_US)
+        }
+
+        val smallBtnParams = { endMargin: Int ->
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (endMargin > 0) marginEnd = dp(6)
+            }
+        }
+        controlsRow.addView(rewindButton, smallBtnParams(6))
+        controlsRow.addView(prevButton, smallBtnParams(6))
+        controlsRow.addView(
+            playPauseButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f).apply {
+                marginEnd = dp(6)
+            }
+        )
+        controlsRow.addView(nextButton, smallBtnParams(6))
+        controlsRow.addView(forwardButton, smallBtnParams(0))
+
+        mediaCard.addView(controlsRow, matchWrap().apply { topMargin = dp(12) })
+        root.addView(mediaCard, matchWrap().apply { bottomMargin = dp(14) })
+    }
+
+    private fun buildStatusCard(root: LinearLayout) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(cardBgColor)
-                setStroke(dp(1), cardBorderColor)
-                cornerRadius = dp(12).toFloat()
-            }
-            setPadding(dp(20), dp(20), dp(20), dp(20))
+            background = makeCardBackground()
+            setPadding(dp(18), dp(18), dp(18), dp(18))
         }
 
         val statusRow = LinearLayout(this).apply {
@@ -196,7 +459,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        statusDot = View(this)
+        statusDotDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(dimColor)
+        }
+        statusDot = View(this).apply {
+            background = statusDotDrawable
+        }
         statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply {
             marginEnd = dp(10)
         })
@@ -206,10 +475,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(textColor)
         }
-        statusRow.addView(statusText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
+        statusRow.addView(statusText, wrapWrap())
         card.addView(statusRow)
 
         val wifiLabel = TextView(this).apply {
@@ -217,31 +483,22 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
-        card.addView(wifiLabel, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(18) })
+        card.addView(wifiLabel, wrapWrap().apply { topMargin = dp(16) })
 
         addressText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.MONOSPACE
             setTextColor(textColor)
             setTextIsSelectable(true)
         }
-        card.addView(addressText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4) })
+        card.addView(addressText, wrapWrap().apply { topMargin = dp(4) })
 
         val pinLabel = TextView(this).apply {
             text = "Wi-Fi PIN"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
-        card.addView(pinLabel, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(16) })
+        card.addView(pinLabel, wrapWrap().apply { topMargin = dp(14) })
 
         val pinRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -249,41 +506,19 @@ class MainActivity : Activity() {
         }
 
         pinText = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(accentColor)
             setTextIsSelectable(true)
         }
-        pinRow.addView(pinText, LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ))
+        pinRow.addView(pinText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val rotatePinButton = Button(this).apply {
-            text = "New PIN"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                setColor(cardBgColor)
-                setStroke(dp(1), cardBorderColor)
-                cornerRadius = dp(8).toFloat()
-            }
-            setTextColor(textColor)
-            setOnClickListener {
-                pairingStore.rotatePin()
-                refreshSecurityInfo()
-            }
+        val rotatePinButton = makeOutlinedButton("New PIN", 12f) {
+            pairingStore.rotatePin()
+            refreshSecurityInfo()
         }
-        pinRow.addView(rotatePinButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        card.addView(pinRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4) })
+        pinRow.addView(rotatePinButton, wrapWrap())
+        card.addView(pinRow, matchWrap().apply { topMargin = dp(4) })
 
         val trustedRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -294,46 +529,21 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
-        trustedRow.addView(trustedText, LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ))
+        trustedRow.addView(trustedText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        forgetTrustedButton = Button(this).apply {
-            text = "Forget"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                setColor(cardBgColor)
-                setStroke(dp(1), cardBorderColor)
-                cornerRadius = dp(8).toFloat()
-            }
-            setTextColor(textColor)
-            setOnClickListener {
-                pairingStore.clearTrustedClients()
-                refreshSecurityInfo()
-            }
+        forgetTrustedButton = makeOutlinedButton("Forget", 12f) {
+            pairingStore.clearTrustedClients()
+            refreshSecurityInfo()
         }
-        trustedRow.addView(forgetTrustedButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        card.addView(trustedRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
+        trustedRow.addView(forgetTrustedButton, wrapWrap())
+        card.addView(trustedRow, matchWrap().apply { topMargin = dp(10) })
 
         formatText = TextView(this).apply {
             text = "48 kHz · Speaker / Mic · 16-bit PCM"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
-        card.addView(formatText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(14) })
+        card.addView(formatText, wrapWrap().apply { topMargin = dp(12) })
 
         val micRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -344,71 +554,176 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(dimColor)
         }
-        micRow.addView(micPermText, LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ))
+        micRow.addView(micPermText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        grantMicButton = Button(this).apply {
-            text = "Allow Mic"
-            isAllCaps = false
+        grantMicButton = makeOutlinedButton("Allow Mic", 12f) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY)
+        }
+        micRow.addView(grantMicButton, wrapWrap())
+        card.addView(micRow, matchWrap().apply { topMargin = dp(8) })
+
+        root.addView(card, matchWrap().apply { bottomMargin = dp(14) })
+    }
+
+    private fun buildSettingsCard(root: LinearLayout) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCardBackground()
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val header = TextView(this).apply {
+            text = "Audio & Controls"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+        }
+        card.addView(header, matchWrap().apply { bottomMargin = dp(10) })
+
+        // Loudspeaker toggle for Both mode (live switchable).
+        val lsResult = addSwitchRow(
+            card,
+            title = "Loudspeaker (Both Mode)",
+            subtitle = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active",
+            topMarginDp = 0
+        ) { checked ->
+            settingsStore.loudspeakerInBothMode = checked
+            SpeakerService.setLoudspeakerEnabled(checked)
+        }
+        loudspeakerSwitch = lsResult.first
+        loudspeakerDescText = lsResult.second
+
+        // Low-latency vs System EQ audio mode toggle.
+        val llResult = addSwitchRow(
+            card,
+            title = "Low-Latency Mode",
+            subtitle = "Off = System EQ & Dolby/SoundAlive (like YouTube). On = FastMixer (skips EQ)",
+            topMarginDp = 12
+        ) { checked ->
+            settingsStore.lowLatencyMode = checked
+            refreshLowLatencySubtitle()
+        }
+        lowLatencySwitch = llResult.first
+        lowLatencyDescText = llResult.second
+
+        // Optional Seek Controls toggle.
+        val seekResult = addSwitchRow(
+            card,
+            title = "Show Seek Controls",
+            subtitle = "Display timeline scrubber and ±10s skip when PC player supports seeking",
+            topMarginDp = 12
+        ) { checked ->
+            settingsStore.showSeekControls = checked
+            SpeakerService.onSettingsChanged()
+            renderMediaState(latestMedia)
+        }
+        showSeekSwitch = seekResult.first
+
+        // Direct Phone Equalizer shortcut (shown if device has an Equalizer panel like Samsung SoundAlive).
+        eqButton = makeOutlinedButton("Open Phone Equalizer", 13f) {
+            openSystemEqualizer()
+        }
+        val eqIntent = buildEqualizerIntent()
+        eqButton.visibility = if (eqIntent.resolveActivity(packageManager) != null) View.VISIBLE else View.GONE
+        card.addView(eqButton, matchWrap().apply { topMargin = dp(14) })
+
+        root.addView(card, matchWrap().apply { bottomMargin = dp(16) })
+    }
+
+    private fun addSwitchRow(
+        parent: LinearLayout,
+        title: String,
+        subtitle: String,
+        topMarginDp: Int,
+        onToggle: (Boolean) -> Unit
+    ): Pair<Switch, TextView> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val titleView = TextView(this).apply {
+            text = title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(textColor)
+        }
+        val subView = TextView(this).apply {
+            text = subtitle
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setTextColor(dimColor)
+        }
+        textCol.addView(titleView, matchWrap())
+        textCol.addView(subView, matchWrap().apply { topMargin = dp(2) })
+
+        row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+
+        val sw = Switch(this).apply {
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!suppressSwitchCallbacks) {
+                    onToggle(isChecked)
+                }
+            }
+        }
+        row.addView(sw, wrapWrap())
+
+        parent.addView(row, matchWrap().apply {
+            if (topMarginDp > 0) topMargin = dp(topMarginDp)
+        })
+        return sw to subView
+    }
+
+    private fun makeCardBackground(): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(cardBgColor)
+            setStroke(dp(1), cardBorderColor)
+            cornerRadius = dp(12).toFloat()
+        }
+    }
+
+    private fun makeOutlinedButton(label: String, textSizeSp: Float, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            minWidth = 0
+            minimumWidth = 0
             background = GradientDrawable().apply {
                 setColor(cardBgColor)
                 setStroke(dp(1), cardBorderColor)
                 cornerRadius = dp(8).toFloat()
             }
             setTextColor(textColor)
-            setOnClickListener {
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun buildEqualizerIntent(): Intent {
+        return Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+            val sessionId = SpeakerService.activeAudioSessionId
+            if (sessionId > 0) {
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
             }
+            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
         }
-        micRow.addView(grantMicButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
+    }
 
-        card.addView(micRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
-
-        root.addView(card, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(20) })
-
-        toggleButton = Button(this).apply {
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            setOnClickListener { onToggleClicked() }
+    private fun openSystemEqualizer() {
+        try {
+            val intent = buildEqualizerIntent()
+            if (intent.resolveActivity(packageManager) != null) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_EQUALIZER)
+            }
+        } catch (_: Exception) {
         }
-        root.addView(toggleButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(20) })
-
-        val hint = TextView(this).apply {
-            text = "USB: Plug in cable with USB debugging enabled and connect from Omarchy.\n\nWi-Fi: Enter the 6-digit PIN on your PC and tap Allow for new PCs."
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(dimColor)
-        }
-        root.addView(hint, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        scroll.addView(root)
-        setContentView(scroll)
-
-        refreshAddress()
-        refreshSecurityInfo()
-        refreshMicStatus()
-        handleAutoStart(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -419,17 +734,65 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        syncSettingsSwitches()
         refreshAddress()
         refreshSecurityInfo()
         refreshMicStatus()
+        registerNetworkCallback()
         SpeakerService.addListener(stateListener)
         SpeakerService.addApprovalListener(approvalListener)
+        SpeakerService.addMediaListener(mediaListener)
     }
 
     override fun onStop() {
+        uiHandler.removeCallbacks(progressTicker)
+        unregisterNetworkCallback()
         SpeakerService.removeListener(stateListener)
         SpeakerService.removeApprovalListener(approvalListener)
+        SpeakerService.removeMediaListener(mediaListener)
         super.onStop()
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun syncSettingsSwitches() {
+        suppressSwitchCallbacks = true
+        loudspeakerSwitch.isChecked = settingsStore.loudspeakerInBothMode
+        lowLatencySwitch.isChecked = settingsStore.lowLatencyMode
+        showSeekSwitch.isChecked = settingsStore.showSeekControls
+        suppressSwitchCallbacks = false
+        refreshLowLatencySubtitle()
+    }
+
+    private fun refreshLowLatencySubtitle() {
+        val st = SpeakerService.currentState
+        val pendingChange = st is SpeakerState.Connected && st.speakerEnabled && st.lowLatency != settingsStore.lowLatencyMode
+        lowLatencyDescText.text = when {
+            pendingChange -> "Change takes effect on next connection"
+            settingsStore.lowLatencyMode -> "FastMixer active (lowest delay, skips phone EQ)"
+            else -> "Off = System EQ & Dolby/SoundAlive (matches YouTube)"
+        }
     }
 
     private fun respondApproval(allow: Boolean) {
@@ -437,7 +800,7 @@ class MainActivity : Activity() {
         SpeakerService.resolveApproval(reqId, allow)
         try {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.cancel(102)
+            manager.cancel(SpeakerService.APPROVAL_NOTIFICATION_ID)
         } catch (_: Exception) {
         }
         refreshSecurityInfo()
@@ -458,6 +821,90 @@ class MainActivity : Activity() {
         }
         approvalBodyText.text = "${pending.clientName} (${pending.remoteIp}) · $route"
         approvalCard.visibility = View.VISIBLE
+    }
+
+    private fun renderMediaState(media: RemoteMediaState) {
+        val connected = SpeakerService.currentState is SpeakerState.Connected
+        mediaCard.visibility = if (connected) View.VISIBLE else View.GONE
+        if (!connected) {
+            uiHandler.removeCallbacks(progressTicker)
+            return
+        }
+
+        if (!media.hasPlayer) {
+            mediaPlayerText.text = "PC Media Control"
+            mediaTitleText.text = "No active media player on PC"
+            mediaArtistText.visibility = View.GONE
+            seekSection.visibility = View.GONE
+            rewindButton.visibility = View.GONE
+            forwardButton.visibility = View.GONE
+            prevButton.isEnabled = false
+            prevButton.alpha = 0.4f
+            nextButton.isEnabled = false
+            nextButton.alpha = 0.4f
+            playPauseButton.text = "Play / Pause"
+            playPauseButton.isEnabled = false
+            playPauseButton.alpha = 0.45f
+            uiHandler.removeCallbacks(progressTicker)
+            return
+        }
+
+        mediaPlayerText.text = media.playerName.ifBlank { "PC Media" }
+        mediaTitleText.text = media.title.ifBlank { "Active Media" }
+        if (media.artist.isNotBlank()) {
+            mediaArtistText.text = media.artist
+            mediaArtistText.visibility = View.VISIBLE
+        } else {
+            mediaArtistText.visibility = View.GONE
+        }
+
+        val canToggle = media.canPlay || media.canPause
+        playPauseButton.text = if (media.isPlaying) "Pause" else "Play"
+        playPauseButton.isEnabled = canToggle
+        playPauseButton.alpha = if (canToggle) 1f else 0.45f
+
+        prevButton.isEnabled = media.canPrev
+        prevButton.alpha = if (media.canPrev) 1f else 0.4f
+        nextButton.isEnabled = media.canNext
+        nextButton.alpha = if (media.canNext) 1f else 0.4f
+
+        val seekEnabled = settingsStore.showSeekControls && media.canSeek
+        val showBar = seekEnabled && media.durationMs > 0L
+        seekSection.visibility = if (showBar) View.VISIBLE else View.GONE
+        rewindButton.visibility = if (seekEnabled) View.VISIBLE else View.GONE
+        forwardButton.visibility = if (seekEnabled) View.VISIBLE else View.GONE
+
+        if (showBar) {
+            durTimeText.text = formatTimeMs(media.durationMs)
+            updateSeekProgressOnly()
+        }
+
+        uiHandler.removeCallbacks(progressTicker)
+        if (showBar && media.isPlaying) {
+            uiHandler.postDelayed(progressTicker, 500L)
+        }
+    }
+
+    private fun updateSeekProgressOnly() {
+        if (userSeeking) return
+        val durMs = latestMedia.durationMs
+        if (durMs <= 0L) return
+        val posMs = latestMedia.estimatedPositionMs()
+        posTimeText.text = formatTimeMs(posMs)
+        val progress = ((posMs * SEEK_BAR_MAX) / durMs).toInt().coerceIn(0, SEEK_BAR_MAX)
+        seekBar.progress = progress
+    }
+
+    private fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format(Locale.US, "%d:%02d", mins, secs)
+        }
     }
 
     private fun refreshSecurityInfo() {
@@ -519,10 +966,7 @@ class MainActivity : Activity() {
             }
             startSpeakerService()
         } else {
-            val stopIntent = Intent(this, SpeakerService::class.java).apply {
-                action = SpeakerService.ACTION_STOP
-            }
-            startService(stopIntent)
+            stopService(Intent(this, SpeakerService::class.java))
         }
     }
 
@@ -551,6 +995,8 @@ class MainActivity : Activity() {
         refreshAddress()
         refreshSecurityInfo()
         refreshMicStatus()
+        refreshLowLatencySubtitle()
+
         val dotColor: Int
         val btnBg: Int
         val btnFg: Int
@@ -563,6 +1009,7 @@ class MainActivity : Activity() {
                 toggleButton.text = "Start Auspix"
                 btnBg = accentColor
                 btnFg = if (darkMode) Color.parseColor("#121418") else Color.WHITE
+                loudspeakerDescText.text = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active"
             }
             is SpeakerState.Waiting -> {
                 statusText.text = "Waiting for PC…"
@@ -571,6 +1018,7 @@ class MainActivity : Activity() {
                 toggleButton.text = "Stop Auspix"
                 btnBg = cardBgColor
                 btnFg = textColor
+                loudspeakerDescText.text = "Use built-in loudspeaker instead of earpiece when Speaker + Mic is active"
             }
             is SpeakerState.Connected -> {
                 val modeDesc = when {
@@ -580,15 +1028,28 @@ class MainActivity : Activity() {
                 }
                 statusText.text = "$modeDesc · ${state.clientLabel}"
                 val specDesc = when {
-                    state.speakerEnabled && state.micEnabled -> "Stereo out + Mono in"
+                    state.speakerEnabled && state.micEnabled -> {
+                        val outKind = if (state.loudspeakerOn) "Loudspeaker" else "Earpiece / Headset"
+                        "$outKind + Mono mic"
+                    }
                     state.micEnabled -> "Mono mic in"
-                    else -> "Stereo speaker out"
+                    else -> if (state.lowLatency) "Stereo out (Low Latency)" else "Stereo out (System EQ)"
                 }
                 formatText.text = "${state.sampleRate / 1000} kHz · $specDesc · 16-bit PCM"
                 dotColor = Color.parseColor("#34C759")
                 toggleButton.text = "Stop Auspix"
                 btnBg = Color.parseColor("#D94A4A")
                 btnFg = Color.WHITE
+
+                if (state.speakerEnabled && state.micEnabled) {
+                    loudspeakerDescText.text = if (state.loudspeakerOn) {
+                        "Active: routing Both mode to phone loudspeaker"
+                    } else {
+                        "Active: routing Both mode to earpiece / headset (toggle live anytime)"
+                    }
+                } else {
+                    loudspeakerDescText.text = "Applies when connected in Speaker + Mic (Both) mode"
+                }
             }
             is SpeakerState.Error -> {
                 statusText.text = "Error: ${state.message}"
@@ -600,17 +1061,23 @@ class MainActivity : Activity() {
             }
         }
 
-        statusDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
-        }
-        toggleButton.background = GradientDrawable().apply {
-            setColor(btnBg)
-            setStroke(dp(1), if (state is SpeakerState.Stopped) accentColor else cardBorderColor)
-            cornerRadius = dp(10).toFloat()
-        }
+        statusDotDrawable.setColor(dotColor)
+        toggleButtonDrawable.setColor(btnBg)
+        toggleButtonDrawable.setStroke(dp(1), if (state is SpeakerState.Stopped) accentColor else cardBorderColor)
         toggleButton.setTextColor(btnFg)
+
+        renderMediaState(latestMedia)
     }
+
+    private fun matchWrap() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    )
+
+    private fun wrapWrap() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    )
 
     private fun dp(value: Int): Int {
         return TypedValue.applyDimension(

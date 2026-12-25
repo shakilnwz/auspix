@@ -87,6 +87,40 @@ func isValidHost(host string) bool {
 	return !strings.HasPrefix(host, "-") && !strings.HasPrefix(host, ".")
 }
 
+// pooledPacket carries a complete framed wire packet backed by a sync.Pool slice.
+type pooledPacket struct {
+	raw  *[]byte
+	size int
+}
+
+var speakerFramePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, FrameHeaderSize+pcmChunkBytes)
+		return &b
+	},
+}
+
+func enqueueDropOldestPacket(q chan pooledPacket, pkt pooledPacket, pool *sync.Pool) {
+	select {
+	case q <- pkt:
+	default:
+		select {
+		case dropped := <-q:
+			if dropped.raw != nil && pool != nil {
+				pool.Put(dropped.raw)
+			}
+		default:
+		}
+		select {
+		case q <- pkt:
+		default:
+			if pkt.raw != nil && pool != nil {
+				pool.Put(pkt.raw)
+			}
+		}
+	}
+}
+
 func enqueueDropOldest(q chan []byte, frame []byte) {
 	select {
 	case q <- frame:
@@ -184,7 +218,8 @@ func PerformHandshake(ctx context.Context, conn net.Conn, hc HandshakeConfig, on
 	}
 }
 
-// StreamPCMStreams runs speaker and/or microphone PCM streaming on an authenticated connection.
+// StreamPCMStreams runs speaker and/or microphone PCM streaming plus optional MPRIS2 control frames
+// over an authenticated Protocol v4 connection.
 func StreamPCMStreams(
 	ctx context.Context,
 	conn net.Conn,
@@ -192,6 +227,7 @@ func StreamPCMStreams(
 	micWriter io.Writer,
 	sampleRate uint32,
 	speakerChannels, bits, flags, micChannels uint8,
+	media MediaBridge,
 ) error {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -214,8 +250,9 @@ func StreamPCMStreams(
 		cancel()
 	}
 
+	var spkQueue chan pooledPacket
 	if flags&FlagSpeaker != 0 && speakerReader != nil {
-		spkQueue := make(chan []byte, maxQueueDepth)
+		spkQueue = make(chan pooledPacket, maxQueueDepth)
 		frameAlign := int(speakerChannels) * int(bits/8)
 
 		wg.Add(1)
@@ -226,15 +263,21 @@ func StreamPCMStreams(
 				if streamCtx.Err() != nil {
 					return
 				}
-				buf := make([]byte, pcmChunkBytes)
-				n, err := io.ReadFull(speakerReader, buf)
+				rawPtr := speakerFramePool.Get().(*[]byte)
+				buf := *rawPtr
+				n, err := io.ReadFull(speakerReader, buf[FrameHeaderSize:FrameHeaderSize+pcmChunkBytes])
 				if n > 0 {
 					if frameAlign > 0 {
 						n -= n % frameAlign
 					}
 					if n > 0 {
-						enqueueDropOldest(spkQueue, buf[:n])
+						PutFrameHeader(buf, FrameAudioSpeaker, n)
+						enqueueDropOldestPacket(spkQueue, pooledPacket{raw: rawPtr, size: FrameHeaderSize + n}, &speakerFramePool)
+						rawPtr = nil
 					}
+				}
+				if rawPtr != nil {
+					speakerFramePool.Put(rawPtr)
 				}
 				if err != nil {
 					if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && streamCtx.Err() == nil {
@@ -244,23 +287,85 @@ func StreamPCMStreams(
 				}
 			}
 		}()
+	}
 
+	var mediaUpdates <-chan MediaState
+	if media != nil {
+		mediaUpdates = media.Updates()
+	}
+
+	// Single outgoing TCP writer multiplexes speaker audio frames and prioritized media state updates.
+	if spkQueue != nil || mediaUpdates != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if spkQueue != nil {
+					for pkt := range spkQueue {
+						if pkt.raw != nil {
+							speakerFramePool.Put(pkt.raw)
+						}
+					}
+				}
+			}()
+
+			writeMedia := func(st MediaState) error {
+				payload := EncodeMediaState(st)
+				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				return WriteFrame(conn, FrameMediaState, payload)
+			}
+
 			for {
+				// Prioritize pending media state updates ahead of audio frames.
+				if mediaUpdates != nil {
+					select {
+					case st, ok := <-mediaUpdates:
+						if !ok {
+							mediaUpdates = nil
+							continue
+						}
+						if err := writeMedia(st); err != nil {
+							if streamCtx.Err() == nil {
+								reportErr(err)
+							}
+							return
+						}
+						continue
+					default:
+					}
+				}
+
+				if spkQueue == nil && mediaUpdates == nil {
+					return
+				}
+
 				select {
 				case <-streamCtx.Done():
 					return
-				case frame, ok := <-spkQueue:
+				case st, ok := <-mediaUpdates:
 					if !ok {
-						if flags&FlagMic == 0 {
-							cancel()
+						mediaUpdates = nil
+						continue
+					}
+					if err := writeMedia(st); err != nil {
+						if streamCtx.Err() == nil {
+							reportErr(err)
 						}
 						return
 					}
+				case pkt, ok := <-spkQueue:
+					if !ok {
+						spkQueue = nil
+						if flags&FlagMic == 0 {
+							cancel()
+							return
+						}
+						continue
+					}
 					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					if _, err := conn.Write(frame); err != nil {
+					_, err := conn.Write((*pkt.raw)[:pkt.size])
+					speakerFramePool.Put(pkt.raw)
+					if err != nil {
 						if streamCtx.Err() == nil {
 							reportErr(err)
 						}
@@ -271,47 +376,13 @@ func StreamPCMStreams(
 		}()
 	}
 
+	var micQueue chan []byte
+	micAlign := int(micChannels) * int(bits/8)
+	if micAlign <= 0 {
+		micAlign = 2
+	}
 	if flags&FlagMic != 0 && micWriter != nil {
-		micQueue := make(chan []byte, maxQueueDepth)
-		micAlign := int(micChannels) * int(bits/8)
-		if micAlign <= 0 {
-			micAlign = 2
-		}
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer close(micQueue)
-			var carry []byte
-			buf := make([]byte, micChunkBytes)
-			for {
-				if streamCtx.Err() != nil {
-					return
-				}
-				n, err := conn.Read(buf)
-				if n > 0 {
-					total := len(carry) + n
-					usable := total - (total % micAlign)
-					if usable > 0 {
-						frame := make([]byte, usable)
-						copied := copy(frame, carry)
-						needFromBuf := usable - copied
-						copy(frame[copied:], buf[:needFromBuf])
-						carry = append(carry[:0], buf[needFromBuf:n]...)
-						enqueueDropOldest(micQueue, frame)
-					} else {
-						carry = append(carry, buf[:n]...)
-					}
-				}
-				if err != nil {
-					if !errors.Is(err, io.EOF) && streamCtx.Err() == nil {
-						reportErr(err)
-					}
-					return
-				}
-			}
-		}()
-
+		micQueue = make(chan []byte, maxQueueDepth)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -333,15 +404,58 @@ func StreamPCMStreams(
 				}
 			}
 		}()
-	} else {
-		// In speaker-only mode, watch for remote socket closure even if parec is silent.
+	}
+
+	var mediaCmdCh chan MediaCommand
+	if media != nil {
+		mediaCmdCh = make(chan MediaCommand, 16)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var drain [64]byte
 			for {
-				if _, err := conn.Read(drain[:]); err != nil {
-					if !errors.Is(err, io.EOF) && streamCtx.Err() == nil {
+				select {
+				case <-streamCtx.Done():
+					return
+				case cmd, ok := <-mediaCmdCh:
+					if !ok {
+						return
+					}
+					media.HandleCommand(cmd)
+				}
+			}
+		}()
+	}
+
+	// Single incoming TCP reader parses Protocol v4 frames (mic audio and media control commands)
+	// and detects remote socket closure in every audio direction.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if micQueue != nil {
+			defer close(micQueue)
+		}
+		if mediaCmdCh != nil {
+			defer close(mediaCmdCh)
+		}
+		var carry []byte
+		readBuf := make([]byte, MaxFramePayload)
+		for {
+			if streamCtx.Err() != nil {
+				return
+			}
+			frameType, payloadLen, err := ReadFrameHeader(conn)
+			if err != nil {
+				if !errors.Is(err, io.EOF) && streamCtx.Err() == nil {
+					reportErr(err)
+				} else {
+					cancel()
+				}
+				return
+			}
+			payload := readBuf[:payloadLen]
+			if payloadLen > 0 {
+				if _, err := io.ReadFull(conn, payload); err != nil {
+					if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && streamCtx.Err() == nil {
 						reportErr(err)
 					} else {
 						cancel()
@@ -349,8 +463,40 @@ func StreamPCMStreams(
 					return
 				}
 			}
-		}()
-	}
+
+			switch frameType {
+			case FrameAudioMic:
+				if micQueue == nil || payloadLen == 0 {
+					continue
+				}
+				total := len(carry) + payloadLen
+				usable := total - (total % micAlign)
+				if usable > 0 {
+					frame := make([]byte, usable)
+					copied := copy(frame, carry)
+					needFromBuf := usable - copied
+					copy(frame[copied:], payload[:needFromBuf])
+					carry = append(carry[:0], payload[needFromBuf:payloadLen]...)
+					enqueueDropOldest(micQueue, frame)
+				} else {
+					carry = append(carry, payload...)
+				}
+
+			case FrameMediaCmd:
+				if mediaCmdCh == nil {
+					continue
+				}
+				cmd, err := DecodeMediaCommand(payload)
+				if err != nil {
+					continue
+				}
+				select {
+				case mediaCmdCh <- cmd:
+				default:
+				}
+			}
+		}
+	}()
 
 	wg.Wait()
 	if ctx.Err() != nil {
@@ -391,26 +537,43 @@ func resolveUSBDevice(ctx context.Context, requestedSerial string) (USBDevice, e
 	return USBDevice{}, errors.New("no Android USB device found (connect cable and enable USB debugging)")
 }
 
-func dialUSBWithAutoLaunch(ctx context.Context, serial string, port int) (net.Conn, error) {
+func connectUSBWithHandshake(ctx context.Context, serial string, port int, hc HandshakeConfig, onPending func()) (net.Conn, error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	if err := ADBForward(ctx, serial, port, port); err != nil {
 		return nil, err
 	}
 
 	dialer := net.Dialer{Timeout: 1500 * time.Millisecond}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	tryConnect := func() (net.Conn, error) {
+		c, err := dialer.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		if hsErr := PerformHandshake(ctx, c, hc, onPending); hsErr != nil {
+			_ = c.Close()
+			return nil, hsErr
+		}
+		return c, nil
+	}
+
+	conn, err := tryConnect()
 	if err == nil {
 		return conn, nil
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 
+	// adb forward accepts localhost TCP even if Auspix isn't listening on the phone yet,
+	// resulting in EOF / connection reset during handshake. Auto-launch the app and retry.
 	if launchErr := ADBLaunchApp(ctx, serial); launchErr == nil {
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 8; i++ {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(500 * time.Millisecond):
 			}
-			c, retryErr := dialer.DialContext(ctx, "tcp", addr)
+			c, retryErr := tryConnect()
 			if retryErr == nil {
 				return c, nil
 			}
@@ -477,6 +640,22 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, 
 		}
 	}()
 
+	wireFlags := flags | FlagControl
+	hc := HandshakeConfig{
+		SampleRate:      SampleRate,
+		SpeakerChannels: Channels,
+		BitsPerSample:   BitsPerSample,
+		Flags:           wireFlags,
+		MicChannels:     MicChannels,
+		ClientID:        cfg.ClientID,
+		ClientName:      cfg.ClientName,
+		Pin:             pin,
+	}
+	onPending := func() {
+		st.Status = StatusAwaitingApproval
+		_ = WriteState(paths, st)
+	}
+
 	switch mode {
 	case "usb":
 		var dev USBDevice
@@ -492,8 +671,12 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, 
 		st.DeviceName = deviceName
 		_ = WriteState(paths, st)
 
-		conn, err = dialUSBWithAutoLaunch(ctx, usbSerial, port)
+		conn, err = connectUSBWithHandshake(ctx, usbSerial, port, hc, onPending)
 		if err != nil {
+			if ctx.Err() != nil {
+				writeDisconnectedState(paths)
+				return 0
+			}
 			writeErrorState(paths, mode, targetStr, normDir, err)
 			return 1
 		}
@@ -506,6 +689,7 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, 
 		if pin == "" {
 			pin = cfg.SavedPins[wifiHost]
 		}
+		hc.Pin = pin
 		targetStr = net.JoinHostPort(wifiHost, strconv.Itoa(port))
 		deviceName = wifiHost
 		st.Target = targetStr
@@ -518,43 +702,28 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, 
 			writeErrorState(paths, mode, targetStr, normDir, fmt.Errorf("connect to %s: %w (ensure Auspix is started on the phone)", targetStr, err))
 			return 1
 		}
+		if hsErr := PerformHandshake(ctx, conn, hc, onPending); hsErr != nil {
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				writeDisconnectedState(paths)
+				return 0
+			}
+			// Forget stale saved PIN if the phone rejected it after a PIN rotation.
+			if wifiHost != "" && strings.Contains(hsErr.Error(), "invalid PIN") {
+				latest := ReadConfig(paths)
+				if _, ok := latest.SavedPins[wifiHost]; ok {
+					delete(latest.SavedPins, wifiHost)
+					_ = WriteConfig(paths, latest)
+				}
+			}
+			writeErrorState(paths, mode, targetStr, normDir, hsErr)
+			return 1
+		}
 	default:
 		writeErrorState(paths, mode, wifiTarget, normDir, fmt.Errorf("unknown mode %q", mode))
 		return 1
 	}
 	defer conn.Close()
-
-	// Authenticate and obtain on-phone approval BEFORE switching PipeWire audio sinks/sources.
-	hc := HandshakeConfig{
-		SampleRate:      SampleRate,
-		SpeakerChannels: Channels,
-		BitsPerSample:   BitsPerSample,
-		Flags:           flags,
-		MicChannels:     MicChannels,
-		ClientID:        cfg.ClientID,
-		ClientName:      cfg.ClientName,
-		Pin:             pin,
-	}
-	hsErr := PerformHandshake(ctx, conn, hc, func() {
-		st.Status = StatusAwaitingApproval
-		_ = WriteState(paths, st)
-	})
-	if hsErr != nil {
-		if ctx.Err() != nil {
-			writeDisconnectedState(paths)
-			return 0
-		}
-		// Forget stale saved PIN if the phone rejected it after a PIN rotation.
-		if mode == "wifi" && wifiHost != "" && strings.Contains(hsErr.Error(), "invalid PIN") {
-			latest := ReadConfig(paths)
-			if _, ok := latest.SavedPins[wifiHost]; ok {
-				delete(latest.SavedPins, wifiHost)
-				_ = WriteConfig(paths, latest)
-			}
-		}
-		writeErrorState(paths, mode, targetStr, normDir, hsErr)
-		return 1
-	}
 
 	audio := NewAudioSession()
 	if err := audio.Start(ctx, speakerOn, micOn); err != nil {
@@ -647,7 +816,13 @@ func RunDaemon(paths Paths, mode, wifiTarget, serial, direction, rawPin string, 
 	st.MicModuleID = audio.MicModuleID
 	_ = WriteState(paths, st)
 
-	streamErr := StreamPCMStreams(ctx, conn, spkStdout, micStdin, SampleRate, Channels, BitsPerSample, flags, MicChannels)
+	var media MediaBridge
+	if mpris, mErr := StartMPRISBridge(ctx); mErr == nil {
+		media = mpris
+		defer mpris.Close()
+	}
+
+	streamErr := StreamPCMStreams(ctx, conn, spkStdout, micStdin, SampleRate, Channels, BitsPerSample, wireFlags, MicChannels, media)
 
 	if spkStdout != nil {
 		_ = spkStdout.Close()

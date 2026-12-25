@@ -256,20 +256,43 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 			return
 		}
 
-		// Send mic bytes in an odd-sized split first to exercise sample alignment carry.
-		if _, wErr := conn.Write(micPayload[:3]); wErr != nil {
+		// Send mic frames in an odd-sized split first to exercise sample alignment carry,
+		// interleaved with a media PlayPause command frame.
+		if wErr := WriteFrame(conn, FrameAudioMic, micPayload[:3]); wErr != nil {
 			serverErrCh <- wErr
 			return
 		}
-		if _, wErr := conn.Write(micPayload[3:]); wErr != nil {
+		cmdBytes := EncodeMediaCommand(MediaCommand{Cmd: MediaCmdPlayPause, Arg: 0})
+		if wErr := WriteFrame(conn, FrameMediaCmd, cmdBytes[:]); wErr != nil {
+			serverErrCh <- wErr
+			return
+		}
+		if wErr := WriteFrame(conn, FrameAudioMic, micPayload[3:]); wErr != nil {
 			serverErrCh <- wErr
 			return
 		}
 
-		gotSpk := make([]byte, len(spkPayload))
-		if _, rErr := io.ReadFull(conn, gotSpk); rErr != nil {
-			serverErrCh <- rErr
-			return
+		var gotSpk []byte
+		var gotMediaState bool
+		for len(gotSpk) < len(spkPayload) || !gotMediaState {
+			ft, n, rErr := ReadFrameHeader(conn)
+			if rErr != nil {
+				serverErrCh <- rErr
+				return
+			}
+			body := make([]byte, n)
+			if _, rErr := io.ReadFull(conn, body); rErr != nil {
+				serverErrCh <- rErr
+				return
+			}
+			switch ft {
+			case FrameAudioSpeaker:
+				gotSpk = append(gotSpk, body...)
+			case FrameMediaState:
+				if st, decErr := DecodeMediaState(body); decErr == nil && st.Title == "Test Song" {
+					gotMediaState = true
+				}
+			}
 		}
 		serverSpkCh <- gotSpk
 	}()
@@ -286,7 +309,7 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 		SampleRate:      SampleRate,
 		SpeakerChannels: Channels,
 		BitsPerSample:   BitsPerSample,
-		Flags:           FlagSpeaker | FlagMic,
+		Flags:           FlagSpeaker | FlagMic | FlagControl,
 		MicChannels:     MicChannels,
 		ClientID:        "client-abc",
 		ClientName:      "omarchy",
@@ -296,8 +319,18 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 		t.Fatalf("PerformHandshake: %v", err)
 	}
 
+	fakeMedia := newFakeMediaBridge(MediaState{
+		Flags:         MediaFlagHasPlayer | MediaFlagCanPlay | MediaFlagCanPause | MediaFlagCanSeek,
+		PlaybackState: PlaybackPlaying,
+		DurationUs:    180_000_000,
+		RateMilli:     1000,
+		Title:         "Test Song",
+		Artist:        "Test Artist",
+		PlayerName:    "MockPlayer",
+	})
+
 	var micOut bytes.Buffer
-	if err := StreamPCMStreams(ctx, conn, bytes.NewReader(spkPayload), &micOut, SampleRate, Channels, BitsPerSample, FlagSpeaker|FlagMic, MicChannels); err != nil {
+	if err := StreamPCMStreams(ctx, conn, bytes.NewReader(spkPayload), &micOut, SampleRate, Channels, BitsPerSample, FlagSpeaker|FlagMic|FlagControl, MicChannels, fakeMedia); err != nil {
 		t.Fatalf("StreamPCMStreams: %v", err)
 	}
 	_ = conn.Close()
@@ -306,7 +339,7 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 	case sErr := <-serverErrCh:
 		t.Fatalf("server error: %v", sErr)
 	case hdr := <-serverHdrCh:
-		if hdr.Flags != (FlagSpeaker|FlagMic) || hdr.MicChannels != MicChannels || hdr.ClientID != "client-abc" {
+		if hdr.Flags != (FlagSpeaker|FlagMic|FlagControl) || hdr.MicChannels != MicChannels || hdr.ClientID != "client-abc" {
 			t.Fatalf("unexpected header: %+v", hdr)
 		}
 	case <-time.After(2 * time.Second):
@@ -326,6 +359,15 @@ func TestStreamAudioBidirectionalLoopback(t *testing.T) {
 
 	if !bytes.Equal(micOut.Bytes(), micPayload) {
 		t.Fatalf("mic PCM mismatch: got %d bytes, want %d bytes", micOut.Len(), len(micPayload))
+	}
+
+	select {
+	case cmd := <-fakeMedia.cmds:
+		if cmd.Cmd != MediaCmdPlayPause {
+			t.Fatalf("expected PlayPause command, got %+v", cmd)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for forwarded PlayPause command")
 	}
 }
 
@@ -349,7 +391,7 @@ func TestStreamPCMStreamsCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- StreamPCMStreams(ctx, c1, pr, nil, SampleRate, Channels, BitsPerSample, FlagSpeaker, MicChannels)
+		done <- StreamPCMStreams(ctx, c1, pr, nil, SampleRate, Channels, BitsPerSample, FlagSpeaker|FlagControl, MicChannels, nil)
 	}()
 
 	time.Sleep(50 * time.Millisecond)

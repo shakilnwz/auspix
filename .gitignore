@@ -1,6 +1,7 @@
 daemon/auspix
 dist/
 android/.gradle
+android/.kotlin
 android/local.properties
 android/app/build
 android/build
