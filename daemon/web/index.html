@@ -606,7 +606,7 @@
     <details id="settingsAccordion" class="accordion">
       <summary>
         <span class="acc-title">Settings</span>
-        <span id="settingsMeta" class="acc-meta">Balanced 80ms</span>
+        <span id="settingsMeta" class="acc-meta">Balanced 60ms</span>
         <span class="acc-chev">▾</span>
       </summary>
       <div class="acc-body">
@@ -623,9 +623,9 @@
         <div>
           <span class="field-label">Buffer Preset</span>
           <div class="presets">
-            <button class="preset-btn" type="button" data-ms="40" data-label="Low 40ms">Low 40ms</button>
-            <button class="preset-btn selected" type="button" data-ms="80" data-label="Balanced 80ms">Balanced 80ms</button>
-            <button class="preset-btn" type="button" data-ms="140" data-label="Smooth 140ms">Smooth 140ms</button>
+            <button class="preset-btn" type="button" data-ms="30" data-label="Low 30ms">Low 30ms</button>
+            <button class="preset-btn selected" type="button" data-ms="60" data-label="Balanced 60ms">Balanced 60ms</button>
+            <button class="preset-btn" type="button" data-ms="120" data-label="Smooth 120ms">Smooth 120ms</button>
           </div>
         </div>
 
@@ -818,7 +818,7 @@
       var muted = false;
       var userSeeking = false;
       var showSeek = true;
-      var targetBufferSec = 0.08;
+      var targetBufferSec = 0.06;
       var streamSampleRate = 48000;
       var streamChannels = 2;
       var nextPlayTime = 0;
@@ -1151,7 +1151,7 @@
         var now = audioCtx.currentTime;
         if (nextPlayTime < now + 0.005) {
           nextPlayTime = now + targetBufferSec;
-        } else if (nextPlayTime - now > targetBufferSec + 0.12) {
+        } else if (nextPlayTime - now > targetBufferSec + 0.045) {
           droppedFrames += 1;
           return;
         }
@@ -1361,7 +1361,7 @@
 
       for (var i = 0; i < presetBtns.length; i++) {
         presetBtns[i].addEventListener("click", function () {
-          var ms = Number(this.getAttribute("data-ms")) || 80;
+          var ms = Number(this.getAttribute("data-ms")) || 60;
           targetBufferSec = ms / 1000;
           settingsMeta.textContent = this.getAttribute("data-label") || (ms + "ms");
           for (var j = 0; j < presetBtns.length; j++) {

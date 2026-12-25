@@ -17,12 +17,34 @@ import (
 )
 
 const (
-	// 20ms of 48kHz 16-bit stereo PCM = 48000 * 2ch * 2bytes * 0.02s = 3840 bytes.
-	pcmChunkBytes = 3840
-	// 20ms of 48kHz 16-bit mono mic PCM = 48000 * 1ch * 2bytes * 0.02s = 1920 bytes.
-	micChunkBytes = 1920
-	maxQueueDepth = 6
+	// 10ms of 48kHz 16-bit stereo PCM = 48000 * 2ch * 2bytes * 0.01s = 1920 bytes.
+	pcmChunkBytes = 1920
+	// 10ms of 48kHz 16-bit mono mic PCM = 48000 * 1ch * 2bytes * 0.01s = 960 bytes.
+	micChunkBytes = 960
+	// Cap in-process backlog to 30ms (3 x 10ms) before dropping oldest frames.
+	maxQueueDepth = 3
+	// Cap kernel TCP send/recv buffers to prevent multi-hundred-ms bufferbloat on Wi-Fi/clock drift.
+	tcpAudioBufBytes = 16384
+	// DSCP Expedited Forwarding (EF = 46 << 2 = 0xB8) for Wi-Fi WMM high-priority audio queue.
+	dscpEF = 0xB8
 )
+
+// tuneAudioTCPSocket minimizes TCP latency and prevents kernel bufferbloat on audio streams.
+func tuneAudioTCPSocket(conn net.Conn) {
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	_ = tcpConn.SetNoDelay(true)
+	_ = tcpConn.SetWriteBuffer(tcpAudioBufBytes)
+	_ = tcpConn.SetReadBuffer(tcpAudioBufBytes)
+	if rawConn, err := tcpConn.SyscallConn(); err == nil {
+		_ = rawConn.Control(func(fd uintptr) {
+			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS, dscpEF)
+			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_TCLASS, dscpEF)
+		})
+	}
+}
 
 // HandshakeConfig specifies the client identity and optional PIN for authenticating with Android.
 type HandshakeConfig struct {
@@ -136,11 +158,9 @@ func enqueueDropOldest(q chan []byte, frame []byte) {
 	}
 }
 
-// PerformHandshake completes the Auspix v3 challenge-response and optional Allow/Deny wait.
+// PerformHandshake completes the Auspix v4 challenge-response and optional Allow/Deny wait.
 func PerformHandshake(ctx context.Context, conn net.Conn, hc HandshakeConfig, onPending func()) error {
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		_ = tcpConn.SetNoDelay(true)
-	}
+	tuneAudioTCPSocket(conn)
 
 	doneWatch := make(chan struct{})
 	defer close(doneWatch)
@@ -231,6 +251,8 @@ func StreamPCMStreams(
 ) error {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	tuneAudioTCPSocket(conn)
 
 	// Closing conn unblocks any pending socket read or write when streamCtx cancels.
 	go func() {

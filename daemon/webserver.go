@@ -585,6 +585,7 @@ func (s *WebServer) finishSession(cur *activeWebSession) {
 
 func (s *WebServer) streamSession(sessCtx context.Context, cur *activeWebSession, pcmReader io.ReadCloser, audioSrc webAudioSource) {
 	ws := cur.ws
+	tuneAudioTCPSocket(ws.conn)
 	var media MediaBridge
 	if s.cfg.MediaFactory != nil {
 		media = s.cfg.MediaFactory(sessCtx)

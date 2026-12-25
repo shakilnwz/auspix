@@ -148,8 +148,10 @@ func (a *AudioSession) Start(ctx context.Context, speakerEnabled, micEnabled boo
 			return errors.New("pactl is not installed")
 		}
 		if speakerEnabled {
-			if _, err := exec.LookPath("parec"); err != nil {
-				return errors.New("parec is not installed")
+			if _, err := exec.LookPath("pw-cat"); err != nil {
+				if _, pErr := exec.LookPath("parec"); pErr != nil {
+					return errors.New("neither pw-cat nor parec is installed")
+				}
 			}
 		}
 		if micEnabled {
@@ -267,8 +269,24 @@ func (a *AudioSession) Start(ctx context.Context, speakerEnabled, micEnabled boo
 	return nil
 }
 
-// CaptureCmd builds the `parec` process that reads 48kHz stereo 16-bit PCM from the virtual sink monitor.
+// CaptureCmd builds a native low-latency `pw-cat --record` process (falling back to `parec`)
+// that reads 48kHz stereo 16-bit PCM from the virtual sink monitor.
 func (a *AudioSession) CaptureCmd(ctx context.Context) *exec.Cmd {
+	if _, err := exec.LookPath("pw-cat"); err == nil {
+		return exec.CommandContext(
+			ctx,
+			"pw-cat",
+			"--record",
+			"--raw",
+			"--format=s16",
+			fmt.Sprintf("--rate=%d", SampleRate),
+			fmt.Sprintf("--channels=%d", Channels),
+			"--latency=10ms",
+			"--target="+VirtualSinkName,
+			"-P", "stream.capture.sink=true",
+			"-",
+		)
+	}
 	return exec.CommandContext(
 		ctx,
 		"parec",
@@ -276,8 +294,8 @@ func (a *AudioSession) CaptureCmd(ctx context.Context) *exec.Cmd {
 		"--format=s16le",
 		fmt.Sprintf("--rate=%d", SampleRate),
 		fmt.Sprintf("--channels=%d", Channels),
-		"--latency-msec=20",
-		"--process-time-msec=10",
+		"--latency-msec=10",
+		"--process-time-msec=5",
 		"-d", VirtualSinkName+".monitor",
 	)
 }
@@ -295,7 +313,7 @@ func (a *AudioSession) MicPlaybackCmd(ctx context.Context) *exec.Cmd {
 		fmt.Sprintf("--rate=%d", SampleRate),
 		fmt.Sprintf("--channels=%d", MicChannels),
 		"--channel-map=MONO",
-		"--latency=20ms",
+		"--latency=10ms",
 		"-",
 	)
 }

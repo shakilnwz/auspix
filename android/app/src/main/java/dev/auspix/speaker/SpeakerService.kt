@@ -120,7 +120,9 @@ class SpeakerService : Service() {
         private const val ACK_REJECTED: Byte = 0x05
         private const val ACK_APPROVAL_TIMEOUT: Byte = 0x06
 
-        private const val MIC_CHUNK_BYTES = 1920
+        private const val MIC_CHUNK_BYTES = 960
+        private const val TCP_AUDIO_BUF_BYTES = 16384
+        private const val DSCP_EF = 0xB8
         private const val APPROVAL_TIMEOUT_MS = 30_000L
         private const val MAX_CONCURRENT_HANDSHAKES = 4
 
@@ -920,6 +922,12 @@ class SpeakerService : Service() {
 
         try {
             socket.tcpNoDelay = true
+            try {
+                socket.receiveBufferSize = TCP_AUDIO_BUF_BYTES
+                socket.sendBufferSize = TCP_AUDIO_BUF_BYTES
+                socket.trafficClass = DSCP_EF
+            } catch (_: Exception) {
+            }
             socket.soTimeout = 3_000
 
             val input = DataInputStream(socket.getInputStream())
@@ -1050,7 +1058,12 @@ class SpeakerService : Service() {
                     AudioFormat.CHANNEL_OUT_STEREO
                 }
                 val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-                val targetMs = if (lowLatency) 40 else 64
+                val targetMs = when {
+                    isLoopback && lowLatency -> 16
+                    isLoopback -> 24
+                    lowLatency -> 30
+                    else -> 48
+                }
                 val targetBytes = ((sampleRate * frameBytes * targetMs) / 1000).let { bytes ->
                     bytes - (bytes % frameBytes)
                 }
@@ -1122,10 +1135,11 @@ class SpeakerService : Service() {
                 }
                 val micFrameBytes = micChannels * 2
                 val minRecBuf = AudioRecord.getMinBufferSize(sampleRate, micMask, AudioFormat.ENCODING_PCM_16BIT)
-                val rec40ms = ((sampleRate * micFrameBytes * 40) / 1000).let { bytes ->
+                val recTargetMs = if (isLoopback) 20 else 30
+                val recTargetBytes = ((sampleRate * micFrameBytes * recTargetMs) / 1000).let { bytes ->
                     bytes - (bytes % micFrameBytes)
                 }
-                val recBufSize = max(minRecBuf, rec40ms)
+                val recBufSize = max(minRecBuf, recTargetBytes)
                 val audioSource = if (wantSpeaker) {
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION
                 } else {
@@ -1217,6 +1231,11 @@ class SpeakerService : Service() {
             val frameHdr = ByteArray(AuspixProtocol.FRAME_HEADER_SIZE)
             val payloadBuf = ByteArray(AuspixProtocol.MAX_FRAME_PAYLOAD)
             var trackStarted = false
+            var currentPlaybackRate = sampleRate
+            var audioFramesSinceDriftCheck = 0
+            val fastDriftRate = sampleRate + max(1, sampleRate / 400) // +0.25% inaudible drift trim
+            val backlogDropBytes = 1920 * 8 // ~80ms backed up in TCP recv buffer after a stall
+            val backlogTrimBytes = 1920 * 3 // ~30ms backed up -> gently speed up to drain drift
 
             while (running && sessionActive.get()) {
                 input.readFully(frameHdr)
@@ -1237,6 +1256,28 @@ class SpeakerService : Service() {
                         val activeTrack = track ?: continue
                         val alignedLen = payloadLen - (payloadLen % frameBytes)
                         if (alignedLen <= 0) continue
+
+                        // If a Wi-Fi stall built up >80ms inside the socket buffer, drop this stale chunk
+                        // so latency snaps back immediately instead of staying delayed.
+                        if (trackStarted) {
+                            val avail = try { input.available() } catch (_: Exception) { 0 }
+                            if (avail >= backlogDropBytes) {
+                                continue
+                            }
+                            audioFramesSinceDriftCheck++
+                            if (audioFramesSinceDriftCheck >= 25) {
+                                audioFramesSinceDriftCheck = 0
+                                val desiredRate = if (avail >= backlogTrimBytes) fastDriftRate else sampleRate
+                                if (desiredRate != currentPlaybackRate) {
+                                    try {
+                                        if (activeTrack.setPlaybackRate(desiredRate) == AudioTrack.SUCCESS) {
+                                            currentPlaybackRate = desiredRate
+                                        }
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        }
 
                         if (!writeAllToTrack(activeTrack, payloadBuf, alignedLen)) {
                             break
