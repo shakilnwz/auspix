@@ -103,19 +103,34 @@ resolve_omarchy_path() {
   fi
 }
 
-uninstall() {
-  echo "==> Stopping Auspix..."
+restart_omarchy_shell() {
+  if command -v omarchy >/dev/null 2>&1; then
+    echo "==> Restarting Omarchy shell..."
+    omarchy restart shell >/dev/null 2>&1 || true
+  elif command -v omarchy-restart-shell >/dev/null 2>&1; then
+    echo "==> Restarting Omarchy shell..."
+    omarchy-restart-shell >/dev/null 2>&1 || true
+  fi
+}
+
+stop_running_auspix() {
   if [ -x "$BIN_DIR/auspix" ]; then
     "$BIN_DIR/auspix" disconnect >/dev/null 2>&1 || true
   fi
   STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/auspix"
-  CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/auspix"
   if [ -f "$STATE_DIR/auspixd.pid" ]; then
     pid=$(tr -cd '0-9' < "$STATE_DIR/auspixd.pid")
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
     fi
   fi
+}
+
+uninstall() {
+  echo "==> Stopping Auspix..."
+  stop_running_auspix
+  STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/auspix"
+  CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/auspix"
 
   echo "==> Removing binary $BIN_DIR/auspix..."
   rm -f "$BIN_DIR/auspix"
@@ -134,10 +149,7 @@ uninstall() {
     rm -rf "$CONFIG_DIR" "$STATE_DIR"
   fi
 
-  if command -v omarchy-shell >/dev/null 2>&1; then
-    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
-    omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
-  fi
+  restart_omarchy_shell
 
   echo "Done! Auspix uninstalled."
   if [ "$PURGE" -eq 0 ]; then
@@ -297,6 +309,13 @@ main() {
     [ -f "$PLUGIN_SRC_DIR/manifest.json" ] || die "release archive missing plugin files"
   fi
 
+  IS_UPGRADE=0
+  if [ -x "$BIN_DIR/auspix" ] || [ -d "$PLUGINS_DIR/$PLUGIN_ID" ]; then
+    IS_UPGRADE=1
+    echo "==> Existing Auspix installation detected — upgrading..."
+    stop_running_auspix
+  fi
+
   echo "==> Installing auspix binary to $BIN_DIR/auspix..."
   mkdir -p "$BIN_DIR"
   TMP_BIN="$BIN_DIR/.auspix.tmp.$$"
@@ -313,6 +332,9 @@ main() {
   echo "==> Installing Omarchy plugin..."
   mkdir -p "$PLUGINS_DIR"
   rm -rf "$PLUGINS_DIR/$PLUGIN_ID"
+  for bak in "$PLUGINS_DIR"/."$PLUGIN_ID".bak.*; do
+    [ -e "$bak" ] && rm -rf "$bak"
+  done
   mkdir -p "$PLUGINS_DIR/$PLUGIN_ID"
   cp -R \
     "$PLUGIN_SRC_DIR/manifest.json" \
@@ -328,26 +350,27 @@ main() {
     echo "==> Validating plugin..."
     omarchy plugin validate "$PLUGINS_DIR/$PLUGIN_ID"
 
-    if command -v omarchy-shell >/dev/null 2>&1; then
-      omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
-    fi
-
     echo "==> Placing widget on Omarchy bar..."
     omarchy bar put "$PLUGIN_ID" --section right
+
+    restart_omarchy_shell
   else
-    echo "Note: 'omarchy' CLI not found; skipping Omarchy plugin validation and bar placement."
+    echo "Note: 'omarchy' CLI not found; skipping Omarchy plugin validation, bar placement, and shell restart."
   fi
 
-  if command -v omarchy-shell >/dev/null 2>&1; then
-    omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
+  if [ "$IS_UPGRADE" -eq 1 ]; then
+    echo "Done! Auspix upgraded:"
+  else
+    echo "Done! Auspix installed:"
   fi
-
-  echo "Done! Auspix installed:"
   echo "  Binary:  $BIN_DIR/auspix"
   if [ -f "$SHARE_DIR/auspix.apk" ]; then
     echo "  APK:     $SHARE_DIR/auspix.apk"
   fi
   echo "  Plugin:  $PLUGINS_DIR/$PLUGIN_ID"
+  if [ "$IS_UPGRADE" -eq 1 ]; then
+    echo "  Tip:     Run 'auspix install-apk' over USB to update the Android app on your phone."
+  fi
 
   case ":${PATH:-}:" in
     *":$BIN_DIR:"*) ;;

@@ -15,26 +15,26 @@ Auspix consists of three minimal components:
 - **USB Bypass**: Connections over USB (`adb forward` on `127.0.0.1`) rely on ADB authorization and connect without needing a PIN or prompt.
 - **No UFW Firewall Rules Needed for Android App**: The Android app opens TCP port `48210` and your PC connects outward, so Omarchy's UFW firewall stays locked down. (Browser **Web Speaker** listens on port `48211` on your PC, so allow LAN access to `48211/tcp` if UFW blocks incoming connections.)
 
-## Quick Install
+## Quick Install & Auto-Upgrade
 
-Install the latest unified release (USB + Wi-Fi Android app + Wi-Fi browser **Web Speaker**) on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
+Install (or re-run anytime to **auto-upgrade**) the latest unified release (USB + Wi-Fi Android app + Wi-Fi browser **Web Speaker**) on Linux (`amd64` / `arm64`) without cloning the repository or installing Go:
 
 ```bash
-curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | bash
 ```
 
 To pin a specific release version:
 
 ```bash
-curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --version v1.4.0
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | bash -s -- --version v1.4.0
 ```
 
-This downloads the prebuilt static `auspix` binary, Omarchy plugin, and Android APK for your architecture, verifies SHA-256 checksums against `checksums.txt`, installs `auspix` to `~/.local/bin/auspix`, copies the APK to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, and places it on the right side of the Omarchy bar.
+This downloads the prebuilt static `auspix` binary, Omarchy plugin, and Android APK for your architecture, verifies SHA-256 checksums against `checksums.txt`, stops any running Auspix daemon on upgrade, installs `auspix` to `~/.local/bin/auspix`, copies the APK to `~/.local/share/auspix/auspix.apk`, installs `plugin/` into `~/.config/omarchy/plugins/shakilnwz.auspix`, validates it, places it on the Omarchy bar, and restarts the Omarchy shell (`omarchy restart shell`) so plugin updates take effect immediately.
 
 ### Uninstall
 
 ```bash
-curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | sh -s -- --uninstall
+curl -fsSL https://github.com/shakilnwz/auspix/releases/latest/download/install.sh | bash -s -- --uninstall
 ```
 
 This stops Auspix and removes `~/.local/bin/auspix`, `~/.local/share/auspix`, and the Omarchy plugin. Add `--purge` to also delete saved config, Wi-Fi PINs, state, and logs (`~/.config/auspix`, `~/.local/state/auspix`). From a clone, run `./install.sh --uninstall [--purge]`. Uninstall the Android app on the phone separately.
